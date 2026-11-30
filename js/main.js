@@ -8,6 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { AsciiShader, makeAtlas } from './ascii.js';
+import { Sound } from './audio.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
 const VERSION = '2.0.0';
@@ -15,6 +16,10 @@ const CHUNK = 32;
 const BASE_R = 4;            // chunks of terrain/trees around the hero
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
 const MOON = new THREE.Vector3(-0.45, 0.80, -0.40).normalize();
+const SUN = new THREE.Vector3(0.55, 0.62, -0.35).normalize();
+const CEL = MOON.clone();          // current celestial light direction (sun by day, moon by night)
+const sound = new Sound();
+window.AW = { sound };
 const QUALITY = [
   { cell: [4, 7], grass: 1.0, dpr: 2 },
   { cell: [5, 9], grass: 0.85, dpr: 1.5 },
@@ -237,13 +242,16 @@ function fxBlend(m) {
 // =================================================================== sky
 const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 24, 12), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { uDay: shared.uDay },
+  uniforms: { uDay: shared.uDay, uCel: { value: CEL } },
   vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `uniform float uDay; varying vec3 vD;
+  fragmentShader: `uniform float uDay; uniform vec3 uCel; varying vec3 vD;
     void main(){ float h = clamp(vD.y, 0.0, 1.0);
       vec3 n = mix(vec3(0.03, 0.05, 0.08), vec3(0.0, 0.004, 0.012), pow(h, 0.5));
-      vec3 d = mix(vec3(0.55, 0.68, 0.8), vec3(0.18, 0.36, 0.62), pow(h, 0.6));
-      gl_FragColor = vec4(mix(n, d, uDay), 0.0); }`,
+      vec3 d = mix(vec3(0.62, 0.72, 0.82), vec3(0.16, 0.36, 0.66), pow(h, 0.6));
+      float c = max(dot(vD, uCel), 0.0);
+      vec3 glowN = vec3(0.25, 0.32, 0.45) * (pow(c, 40.0) * 0.6 + pow(c, 6.0) * 0.12);
+      vec3 glowD = vec3(1.0, 0.85, 0.6) * (pow(c, 60.0) * 1.2 + pow(c, 5.0) * 0.35);
+      gl_FragColor = vec4(mix(n + glowN, d + glowD, uDay), 0.0); }`,
 }));
 sky.renderOrder = -10;
 scene.add(sky);
@@ -277,6 +285,15 @@ function moonTexture() {
   }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
+const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(20, 32, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.35, 0.9), fog: false }));
+scene.add(sunDisc);
+const sunHalo = new THREE.Sprite(fxBlend(new THREE.SpriteMaterial({ map: (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d');
+  const g = x.createRadialGradient(64, 64, 0, 64, 64, 64); g.addColorStop(0, 'rgba(255,240,200,1)'); g.addColorStop(0.25, 'rgba(255,210,140,0.45)'); g.addColorStop(1, 'rgba(255,200,120,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c);
+})(), fog: false, color: 0xffffff })));
+sunHalo.scale.setScalar(160);
+scene.add(sunHalo);
 const moon = new THREE.Mesh(new THREE.SphereGeometry(26, 32, 20), new THREE.MeshBasicMaterial({ map: moonTexture(), fog: false }));
 scene.add(moon);
 
@@ -683,7 +700,21 @@ function spawnRipple(x, z) {
   ripples.push({ o, m, t: 0 });
 }
 
+function swingSound(h) {
+  const w = h.weaponInfo || {}, d = state.attackDur;
+  if (h.kind === 'samurai') {
+    if (w.dual) { sound.play('whoosh_s', 0.9, 1.1); sound.play('whoosh_s', 0.8, 1.2, d * 0.45); }
+    else if (w.pole) { sound.play('swoosh', 0.85, 0.95, d * 0.25); }
+    else sound.play(state.weapon === 1 ? 'whoosh_m' : 'whoosh_s', 0.95, state.weapon === 1 ? 0.9 : 1.0, d * 0.25);
+    sound.play('cloth', 0.3);
+  } else {
+    const rate = w.heavy ? 0.75 : w.pole ? 0.85 : 0.95;
+    sound.play(w.heavy || w.pole ? 'swoosh' : 'whoosh_m', 1.0, rate, d * 0.3);
+    sound.play('gear', 0.4);
+  }
+}
 function shockwave(x, z) {
+  sound.play('impact_thud', 1.0, 0.8); sound.play('impact_metal', 0.55, 0.6);
   spawnRipple(x, z); spawnRipple(x, z);
   const gy = Math.max(heightAt(x, z) ?? 0, 0);
   for (let i = 0; i < 50; i++) {
@@ -743,6 +774,7 @@ function handleCues(cues) {
   for (const c of cues.split(',')) {
     if (c === 'slash') {
       spawnSlash(h, state.attackDir, state.attackDur, state.reach);
+      swingSound(h);
       // the blade's wind flattens a fan of grass in front of the hero
       for (let a = -1.2; a <= 1.2; a += 0.2) {
         const dx = Math.sin(state.yaw + a), dz = Math.cos(state.yaw + a);
@@ -761,6 +793,8 @@ function handleCues(cues) {
       for (let i = 0; i < 14; i++) emit(state.x + fwd.x * 1.4, state.y + 1.1, state.z + fwd.z * 1.4, (Math.random() - 0.5) * 6, Math.random() * 4, (Math.random() - 0.5) * 6, 0.35, h.slashColor.r * 3, h.slashColor.g * 3, h.slashColor.b * 3, 0.05, 4, 0.9);
     } else if (c === 'dash') {
       for (let i = 0; i < 4; i++) setTimeout(() => spawnGhost(heroes[state.hero], state.hero), i * 45);
+      sound.play('swoosh', 0.55, 1.25); sound.play(state.hero ? 'gear' : 'cloth', 0.45);
+      sound.play('land_grass', 0.5, 1.0, 0.24);
     } else if (c === 'splash') {
       spawnRipple(state.x, state.z);
       for (let i = 0; i < 10; i++) emit(state.x, 0.05, state.z, (Math.random() - 0.5) * 2.5, 1.5 + Math.random() * 2, (Math.random() - 0.5) * 2.5, 0.6, 0.6, 0.75, 1.0, 0.04, 9, 0.98);
@@ -784,7 +818,9 @@ function setCamMode(m) {
 }
 const stick = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
 let drag = null;
+addEventListener('pointerdown', () => sound.start(), { once: true });
 addEventListener('keydown', (e) => {
+  if (!sound.ctx) sound.start();
   if (e.repeat) { keys.add(e.code); return; }
   keys.add(e.code);
   if (gameMode === 'menu') {
@@ -799,6 +835,7 @@ addEventListener('keydown', (e) => {
   const map = { Space: 'attack', KeyJ: 'attack', ShiftLeft: 'dash', ShiftRight: 'dash', KeyK: 'dash' };
   if (map[e.code]) pendingEvents.push(map[e.code]);
   if (e.code === 'KeyT') toggleDay();
+  if (e.code === 'KeyN') { sound.setMuted(!sound.muted); toast(sound.muted ? 'Звук выключен' : 'Звук включён'); }
   if (e.code === 'KeyV' || e.code === 'KeyC') setCamMode(cam.mode + 1);
   if (/^Digit[1-4]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
   if (e.code === 'KeyR') setWeapon(state.hero, loadout.weapon[state.hero] + 1);
@@ -807,7 +844,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') $('help').classList.toggle('hide');
   if (e.code === 'KeyG') { quality = (quality + 1) % QUALITY.length; store.set('aw3_quality', quality); onResize(); toast('Качество: ' + ['высокое', 'среднее', 'низкое'][quality]); }
   if (e.code === 'KeyF') { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); else document.exitFullscreen?.(); }
-  if (e.code === 'Escape') openMenu();
+  if (e.code === 'Escape' && performance.now() - unlockedAt > 250) openMenu();   // first Esc only frees the cursor
   if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -816,8 +853,27 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('wheel', (e) => { cam.distT = Math.max(3.5, Math.min(30, cam.distT * (1 + Math.sign(e.deltaY) * 0.08))); }, { passive: true });
 
 const canvas = renderer.domElement;
-canvas.addEventListener('pointerdown', (e) => {
+const locked = () => document.pointerLockElement === canvas;
+function lockPointer() { if (!isTouch && canvas.requestPointerLock) { try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (e) { /* ignore */ } } }
+let unlockedAt = 0;
+document.addEventListener('pointerlockchange', () => {
+  if (!locked()) unlockedAt = performance.now();
+  $('pause').classList.toggle('on', gameMode === 'play' && !locked() && !isTouch);
+});
+$('pause').addEventListener('click', () => { if (gameMode === 'play') { lockPointer(); sound.start(); } });
+document.addEventListener('mousemove', (e) => {
+  if (!locked() || gameMode !== 'play') return;
+  cam.yaw -= e.movementX * 0.0028;
+  cam.pitchT = Math.max(0.08, Math.min(1.4, cam.pitchT + e.movementY * 0.0022));
+  cam.lastDrag = performance.now();
+});
+canvas.addEventListener('mousedown', (e) => {
   if (gameMode !== 'play') return;
+  if (e.button === 2) pendingEvents.push('attack');                 // right button: strike
+  else if (e.button === 0 && !locked()) lockPointer();
+});
+canvas.addEventListener('pointerdown', (e) => {
+  if (gameMode !== 'play' || e.pointerType === 'mouse') return;
   if (e.pointerType !== 'mouse' && e.clientX < innerWidth * 0.5 && stick.id === null) {
     stick.id = e.pointerId; stick.ox = e.clientX; stick.oy = e.clientY; stick.dx = stick.dy = 0;
     const s = $('stick'); s.style.display = 'block'; s.style.left = e.clientX + 'px'; s.style.top = e.clientY + 'px'; s.firstElementChild.style.transform = '';
@@ -845,7 +901,6 @@ addEventListener('pointermove', (e) => {
 const endPointer = (e) => {
   if (e.pointerId === stick.id) { stick.id = null; stick.dx = stick.dy = 0; $('stick').style.display = 'none'; }
   if (drag && e.pointerId === drag.id) {
-    if (drag.mouse && drag.moved < 6 && e.button === 0 && gameMode === 'play') pendingEvents.push('attack');
     drag = null;
   }
 };
@@ -881,8 +936,8 @@ function moveInput() {
 }
 
 // =================================================================== UI
-let day = 0, dayTarget = 0;
-function toggleDay() { dayTarget = dayTarget > 0.5 ? 0 : 1; toast(dayTarget ? 'День' : 'Ночь'); }
+let dayTarget = store.get('aw3_day', 0), day = dayTarget;
+function toggleDay() { setDay(dayTarget > 0.5 ? 0 : 1); toast(dayTarget ? 'День — солнце' : 'Ночь — луна'); }
 let mapOpen = false, mapTimer = 0;
 function toggleMap() { mapOpen = !mapOpen; $('map').classList.toggle('on', mapOpen); if (mapOpen) worker.postMessage({ type: 'minimap', size: 120, scale: 6 }); }
 function drawMap(img, size) {
@@ -911,6 +966,10 @@ function updateLoadoutUI() {
   $('aRow').style.visibility = choice ? 'visible' : 'hidden';
   $('aName').textContent = ARMORS[loadout.armor].name;
 }
+function setDay(d) { dayTarget = d; store.set('aw3_day', d); $('dNight').classList.toggle('sel', !d); $('dDay').classList.toggle('sel', !!d); }
+$('dNight').onclick = () => setDay(0);
+setTimeout(() => setDay(dayTarget), 0);
+$('dDay').onclick = () => setDay(1);
 $('wPrev').onclick = () => setWeapon(choice, loadout.weapon[choice] - 1);
 $('wNext').onclick = () => setWeapon(choice, loadout.weapon[choice] + 1);
 $('aPrev').onclick = () => setArmor(loadout.armor - 1);
@@ -925,7 +984,7 @@ function startMenu() {
   $('menu').classList.add('on');
   selectHero(choice);
 }
-function openMenu() { gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
+function openMenu() { if (locked()) document.exitPointerLock(); $('pause').classList.remove('on'); gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
 function startGame() {
   gameMode = 'play';
   pendingEvents.push('hero:' + choice, 'weapon:' + loadout.weapon[choice]);
@@ -934,6 +993,8 @@ function startGame() {
   $('hud').classList.add('on');
   $('touch').classList.add('on');
   $('heroName').textContent = choice ? 'РЫЦАРЬ' : 'САМУРАЙ';
+  lockPointer();
+  sound.start();
 }
 
 // =================================================================== loop
@@ -1018,6 +1079,13 @@ function frame(nowMs) {
   sky.position.copy(camera.position);
   stars.position.copy(camera.position);
   moon.position.copy(camera.position).addScaledVector(MOON, 420);
+  CEL.copy(MOON).lerp(SUN, day).normalize();
+  sunDisc.position.copy(camera.position).addScaledVector(SUN, 420);
+  sunHalo.position.copy(sunDisc.position);
+  sunDisc.visible = sunHalo.visible = day > 0.3;
+  moon.visible = day < 0.7;
+  sunHalo.material.opacity = Math.max(0, (day - 0.3) / 0.7);
+  waterMat.uniforms.uMoon.value.copy(CEL);
 
   // ---- day / night
   day += (dayTarget - day) * Math.min(1, dt * 1.2);
@@ -1027,7 +1095,7 @@ function frame(nowMs) {
   scene.fog.density = 0.018 - day * 0.008; shared.uFogDensity.value = scene.fog.density;
   sun.color.set(0xbcd2ff).lerp(new THREE.Color(0xfff0d8), day);
   sun.intensity = 1.9 + day * 1.6;
-  sun.position.copy(hh).addScaledVector(MOON, 30); sun.target.position.copy(hh);
+  sun.position.copy(hh).addScaledVector(CEL, 30); sun.target.position.copy(hh);
   hemi.intensity = 0.55 + day * 0.9;
   heroLight.intensity = 7.0 * (1 - day) + 1.0;
   stars.material.opacity = 1 - day;
@@ -1058,6 +1126,7 @@ function frame(nowMs) {
     trample(hx, hz, state.dash ? 1.1 : 0.7, state.vx / m, state.vz / m, state.dash ? 1 : 0.8, true);
   }
   decayTrample(dt);
+  audioFrame(hx, hz, dt);
   updateLanternLights(hh.x, hh.z, now);
   rim.position.set(hh.x - (camera.position.x - hh.x), hh.y + 6, hh.z - (camera.position.z - hh.z));
   rim.target.position.copy(hh);
@@ -1071,6 +1140,40 @@ function frame(nowMs) {
   composer.render();
   fpsN++;
   if (nowMs - fpsT > 1000) { $('fps').textContent = fpsN + ' fps'; fpsN = 0; fpsT = nowMs; }
+}
+
+let stepIdx = 0, audioT = 0, nearWater = 0;
+function audioFrame(hx, hz, dt) {
+  if (!sound.ready) return;
+  audioT += dt;
+  if (audioT > 0.25) {                       // how much water is around the hero
+    audioT = 0;
+    let wet = 0, n = 0;
+    for (const r of [5, 11, 18]) for (let a = 0; a < 8; a++) {
+      const h = heightAt(hx + Math.cos(a * 0.785) * r, hz + Math.sin(a * 0.785) * r);
+      if (h !== null) { n++; if (h < 0) wet += 1 / (1 + r * 0.06); }
+    }
+    nearWater = n ? Math.min(1, wet / n * 2.2) : 0;
+  }
+  sound.update(day, nearWater, gameMode === 'play' ? Math.min(1, state.depth * 3) : 0, 0.6);
+  if (gameMode !== 'play') return;
+  const idx = Math.floor(state.walk);
+  if (idx !== stepIdx) {
+    stepIdx = idx;
+    if (state.speed > 0.6 && !state.dash) {
+      const h = heightAt(hx, hz) ?? 1;
+      const run = state.speed > 4.4;
+      let name = run ? 'run_grass' : 'step_grass', vol = 0.5;
+      if (state.depth > 0.05) { name = 'step_dirt'; vol = 0.25; spawnRipple(hx, hz); }
+      else if (h > 28) name = 'step_snow';
+      else if (h > 14) name = 'step_rock';
+      else if (h < 0.7) name = 'step_dirt';
+      const heavy = state.hero === 1;
+      sound.play(name, vol * (heavy ? 1.15 : 1), heavy ? 0.9 : 1.05);
+      if (heavy) sound.play('gear', 0.22, 1.0, 0.02);
+      else if (idx % 2 === 0) sound.play('cloth', 0.16);
+    }
+  }
 }
 
 function placeCamera(dist, pitch) {

@@ -51,6 +51,12 @@
   .row button { width: 30px; height: 26px; background: transparent; color: #cfeee2; border: 1px solid var(--line);
     font: 700 16px inherit; font-family: inherit; cursor: pointer; }
   .row button:hover { background: rgba(143, 224, 190, .15); }
+  .row button.tog { flex: 1; width: auto; font-size: 12px; letter-spacing: .1em; }
+  .row button.tog.sel { background: rgba(143, 224, 190, .22); border-color: #8fe0be; }
+  #pause { position: fixed; inset: 0; z-index: 9; display: none; align-items: center; justify-content: center; flex-direction: column; gap: 10px;
+    background: rgba(2, 5, 7, .55); cursor: pointer; font-size: 14px; letter-spacing: .25em; color: #cfeee2; text-align: center; }
+  #pause.on { display: flex; }
+  #pause small { letter-spacing: .1em; color: #7fa89a; font-size: 12px; }
   #play { margin-top: 12px; width: min(760px, 100%); padding: 12px; font: 700 14px inherit; font-family: inherit; letter-spacing: .3em;
     color: #04080a; background: #8fe0be; border: 0; cursor: pointer; box-shadow: 0 0 18px rgba(143, 224, 190, .5); }
   .keys { color: #5d7c72; font-size: 11px; margin-top: 8px; text-align: center; }
@@ -110,6 +116,7 @@
     </div>
     <div class="loadout">
       <div class="row"><span>ОРУЖИЕ</span><button id="wPrev">‹</button><b id="wName">Катана</b><button id="wNext">›</button></div>
+      <div class="row"><span>ВРЕМЯ</span><button id="dNight" class="tog">☾ Ночь</button><button id="dDay" class="tog">☀ День</button></div>
       <div class="row" id="aRow"><span>ДОСПЕХИ</span><button id="aPrev">‹</button><b id="aName">Королевские латы</b><button id="aNext">›</button></div>
     </div>
     <button id="play">НАЧАТЬ</button>
@@ -120,13 +127,14 @@
 <div id="hud">
   <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span></div>
   <div id="fps"></div>
-  <div id="help">WASD / стрелки — идти       Q / E / мышь — повернуть камеру
-Пробел / J / клик — удар    V — вид: сверху / сверху-сбоку / сбоку
+  <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
+Правая кнопка / Пробел — удар   V — вид: сверху / сверху-сбоку / сбоку
 Shift / K — рывок           колесо — приблизить
 1–4 или R — оружие          Z — доспехи рыцаря
-T — день / ночь   M — карта   G — качество   F — экран
-Esc — меню героя            H — скрыть подсказку</div>
+T — день (солнце) / ночь (луна)   N — звук   M — карта
+G — качество   F — экран    Esc — курсор, ещё раз — меню</div>
 </div>
+<div id="pause">НАЖМИТЕ, ЧТОБЫ ПРОДОЛЖИТЬ<small>мышь — камера · правая кнопка — удар · Esc ещё раз — меню героя</small></div>
 <div id="map"><div><canvas id="mapc"></canvas></div></div>
 <div id="toast"></div>
 

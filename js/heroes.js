@@ -62,17 +62,18 @@ function katana(scale = 1) {
 function longsword() {
   const g = group();
   const steel = mat(0xe6ecf6, { metal: 0.9, rough: 0.25 });
-  const leather = mat(0x3a2418, { rough: 0.9 });
-  const gold = mat(0xd4ac52, { metal: 0.85, rough: 0.3 });
-  g.add(mesh(cyl(0.02, 0.022, 0.22, 8), leather, 0, 0, 0));
-  for (let i = 0; i < 5; i++) g.add(mesh(new THREE.TorusGeometry(0.022, 0.005, 4, 10), mat(0x2a180f), 0, -0.08 + i * 0.04, 0, Math.PI / 2, 0, 0));
-  g.add(mesh(sph(0.035, 10, 8), gold, 0, -0.13, 0));
-  g.add(mesh(box(0.32, 0.03, 0.04), gold, 0, 0.12, 0));
-  g.add(mesh(sph(0.025, 8, 6), gold, 0.16, 0.12, 0));
-  g.add(mesh(sph(0.025, 8, 6), gold, -0.16, 0.12, 0));
-  g.add(mesh(box(0.06, 0.9, 0.012), steel, 0, 0.585, 0));
-  g.add(mesh(box(0.012, 0.8, 0.016), mat(0xaab4c4, { metal: 0.9, rough: 0.3 }), 0, 0.56, 0));   // fuller
-  g.add(mesh(new THREE.ConeGeometry(0.03, 0.12, 4), steel, 0, 1.09, 0, 0, Math.PI / 4, 0));
+  const leather = mat(0x2a1a12, { rough: 0.9 });
+  const iron = mat(0x9aa3b3, { metal: 0.85, rough: 0.3 });
+  g.add(mesh(cyl(0.019, 0.022, 0.3, 8), leather, 0, -0.03, 0));                     // hand-and-a-half grip
+  for (let i = 0; i < 7; i++) g.add(mesh(new THREE.TorusGeometry(0.021, 0.004, 4, 10), mat(0x1a100a), 0, -0.15 + i * 0.045, 0, Math.PI / 2, 0, 0));
+  g.add(mesh(cyl(0.05, 0.05, 0.03, 16), iron, 0, -0.2, 0, 0, 0, Math.PI / 2));     // wheel pommel
+  g.add(mesh(cyl(0.012, 0.012, 0.04, 6), iron, 0, -0.235, 0));
+  g.add(mesh(box(0.36, 0.028, 0.035), iron, 0, 0.135, 0));                          // straight cross-guard
+  for (const x of [-0.18, 0.18]) g.add(mesh(box(0.03, 0.05, 0.04), iron, x, 0.145, 0));
+  g.add(mesh(box(0.055, 0.04, 0.03), iron, 0, 0.16, 0));                            // ricasso block
+  g.add(mesh(box(0.058, 1.0, 0.012), steel, 0, 0.68, 0));
+  g.add(mesh(box(0.014, 0.85, 0.016), mat(0xaab4c4, { metal: 0.9, rough: 0.3 }), 0, 0.6, 0));   // fuller
+  g.add(mesh(new THREE.ConeGeometry(0.03, 0.14, 4), steel, 0, 1.25, 0, 0, Math.PI / 4, 0));
   return g;
 }
 
@@ -186,6 +187,7 @@ function heaterShield(body = 0xf0f0f0, trim = 0xe8c76a) {
   const g = group();
   g.add(mesh(new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.02, bevelSegments: 2 }), mat(body), 0, 0, 0));
   const t = mat(trim, { metal: 0.8, rough: 0.3, emissive: new THREE.Color(trim).multiplyScalar(0.25) });
+  const rim = mesh(new THREE.ShapeGeometry(s), t, 0, 0, -0.012); rim.scale.setScalar(1.05); g.add(rim);
   g.add(mesh(sph(0.09, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), t, 0, 0.02, 0.06, Math.PI / 2, 0, 0));
   for (let i = 0; i < 12; i++) {             // sun rays
     const a = i / 12 * Math.PI * 2;
@@ -210,10 +212,12 @@ export const WEAPONS = {
 };
 
 export const ARMORS = [
-  { name: 'Королевские латы', steel: 0xc9d0dc, dark: 0x8a93a3, trim: 0xd4ac52, cloth: 0x9a1f2a, helm: 'great', shield: 'kite', paul: 'plate', cape: 0x9a1f2a, slash: [1.0, 0.72, 0.2] },
-  { name: 'Кольчуга норманна', steel: 0xa8b0bc, dark: 0x6d7482, trim: 0xb08a4a, cloth: 0x2b4f8f, helm: 'norman', shield: 'round', paul: 'mail', cape: 0x1f3a6a, slash: [0.4, 0.7, 1.0] },
-  { name: 'Золотой паладин', steel: 0xe8c76a, dark: 0xb8943a, trim: 0xffffff, cloth: 0xf2f2f2, helm: 'winged', shield: 'heater', paul: 'plate', cape: 0xf2f2f2, slash: [1.0, 0.95, 0.6] },
-  { name: 'Тёмный рыцарь', steel: 0x4a4e5c, dark: 0x2a2d36, trim: 0xa040ff, cloth: 0x15151c, helm: 'horned', shield: 'kite', paul: 'spiked', cape: 0x101014, slash: [0.7, 0.3, 1.0], glow: 0xb050ff },
+  // 0: bright steel, teal surcoat and gold trim (reference image 1)
+  { name: 'Рыцарь замка', steel: 0xd2d8e2, dark: 0x8d96a6, trim: 0xd4ac52, cloth: 0x2f6f73, cape: 0x24585c, helm: 'armet', shield: 'heater', slash: [1.0, 0.75, 0.25], shieldBody: 0x2f6f73 },
+  // 1: blackened steel, mail skirt, blue cape (reference image 2)
+  { name: 'Странствующий рыцарь', steel: 0x6c727e, dark: 0x3e434d, trim: 0xd9b24a, cloth: 0x2a2f3a, cape: 0x2d3fb0, helm: 'armet', shield: 'heater', slash: [0.45, 0.6, 1.0], shieldBody: 0x30343e },
+  { name: 'Золотой паладин', steel: 0xe8c76a, dark: 0xb8943a, trim: 0xffffff, cloth: 0xf2f2f2, cape: 0xf2f2f2, helm: 'winged', shield: 'heater', slash: [1.0, 0.95, 0.6], shieldBody: 0xf0f0f0 },
+  { name: 'Тёмный рыцарь', steel: 0x4a4e5c, dark: 0x2a2d36, trim: 0xa040ff, cloth: 0x15151c, cape: 0x101014, helm: 'horned', shield: 'heater', slash: [0.7, 0.3, 1.0], glow: 0xb050ff, spikes: true, shieldBody: 0x1c1c24 },
 ];
 
 // ---------------------------------------------------------------- rigs
@@ -304,134 +308,156 @@ export function buildKnight(armor = 0) {
   const glow = A.glow ? { emissive: new THREE.Color(A.glow), ei: 1.6 } : {};
   const steel = mat(A.steel, { metal: 0.85, rough: 0.35 });
   const steelD = mat(A.dark, { metal: 0.85, rough: 0.45 });
-  const mail = mat(A.paul === 'mail' ? A.steel : 0x6d7482, { metal: 0.6, rough: 0.7, flat: true });
-  const cloth = mat(A.cloth, { rough: 0.8 });
-  const gold = mat(A.trim, { metal: 0.85, rough: 0.3, ...glow });
+  const mail = mat(0x8a909c, { metal: 0.6, rough: 0.75, flat: true });
+  const mailD = mat(0x5e6470, { metal: 0.6, rough: 0.8, flat: true });
+  const cloth = mat(A.cloth, { rough: 0.85 });
+  const trim = mat(A.trim, { metal: 0.85, rough: 0.3, ...glow });
   const leather = mat(0x3a2418, { rough: 0.9 });
-  const legArmor = A.paul === 'mail' ? mail : steel;
-  // legs
-  for (const [hip, knee] of [[R.lHip, R.lKnee], [R.rHip, R.rKnee]]) {
-    hip.add(mesh(cyl(0.085, 0.075, 0.42, 10), mail, 0, -0.21, 0));
-    hip.add(mesh(cyl(0.1, 0.085, 0.3, 10), legArmor, 0, -0.24, 0.01));
-    knee.add(mesh(sph(0.075, 10, 8), steel, 0, 0, 0.03));
-    knee.add(mesh(new THREE.ConeGeometry(0.05, 0.08, 6), steelD, 0, 0.0, 0.09, Math.PI / 2, 0, 0));
-    knee.add(mesh(cyl(0.08, 0.065, 0.38, 10), legArmor, 0, -0.21, 0));
-    knee.add(mesh(box(0.12, 0.07, 0.26), steelD, 0, -0.43, 0.05));
-    for (let i = 0; i < 3; i++) knee.add(mesh(box(0.125, 0.02, 0.06), steel, 0, -0.4, 0.1 + i * 0.045 - 0.04));
-    if (A.paul === 'spiked') knee.add(mesh(new THREE.ConeGeometry(0.025, 0.1, 5), gold, 0, 0.02, 0.13, Math.PI / 2, 0, 0));
+  const buckle = mat(0xc9c3b0, { metal: 0.8 });
+  const dark = mat(0x0a0a10);
+  // proportions from the references: broad shoulders, narrow waist, long legs
+  R.lSh.position.x = 0.25; R.rSh.position.x = -0.25;
+  R.lHip.position.x = 0.1; R.rHip.position.x = -0.1;
+
+  // ------------------------------------------------ legs
+  for (const [hip, knee, sd] of [[R.lHip, R.lKnee, 1], [R.rHip, R.rKnee, -1]]) {
+    hip.add(mesh(cyl(0.09, 0.08, 0.44, 12), mailD, 0, -0.22, 0));
+    const cuisse = mesh(cyl(0.095, 0.085, 0.34, 12, false), steel, 0, -0.25, 0.012); cuisse.scale.set(1, 1, 1.08); hip.add(cuisse);
+    hip.add(mesh(box(0.012, 0.3, 0.02), trim, 0, -0.25, 0.1));                           // gold line down the thigh
+    // poleyn (knee cop) with side fan
+    knee.add(mesh(sph(0.078, 12, 10), steel, 0, 0, 0.035));
+    knee.add(mesh(new THREE.ConeGeometry(0.055, 0.09, 8), steelD, 0, -0.01, 0.1, Math.PI / 2, 0, 0));
+    const fan = mesh(cyl(0.075, 0.075, 0.012, 14), steelD, 0.075 * sd, 0, 0.01, 0, 0, Math.PI / 2); fan.scale.set(1, 1, 0.8); knee.add(fan);
+    knee.add(mesh(new THREE.TorusGeometry(0.075, 0.008, 5, 14), trim, 0.082 * sd, 0, 0.01, 0, Math.PI / 2, 0));
+    // greave
+    const greave = mesh(cyl(0.078, 0.06, 0.38, 12), steel, 0, -0.22, 0.005); greave.scale.set(1, 1, 1.12); knee.add(greave);
+    knee.add(mesh(box(0.012, 0.32, 0.02), steelD, 0, -0.22, 0.075));                     // shin ridge
+    // sabaton: overlapping lames
+    for (let i = 0; i < 4; i++) knee.add(mesh(box(0.11 - i * 0.008, 0.05 - i * 0.006, 0.07), i === 0 ? steel : steelD, 0, -0.42 - i * 0.008, 0.02 + i * 0.055));
+    knee.add(mesh(box(0.11, 0.03, 0.12), steelD, 0, -0.44, -0.04));
+    if (A.spikes) knee.add(mesh(new THREE.ConeGeometry(0.022, 0.1, 5), trim, 0, 0.02, 0.15, Math.PI / 2, 0, 0));
   }
-  // faulds + tabard / surcoat
-  R.hips.add(mesh(cyl(0.2, 0.27, 0.22, 14, true), A.paul === 'mail' ? mail : steelD, 0, -0.06, 0));
-  R.hips.add(mesh(cyl(0.21, 0.2, 0.08, 14), leather, 0, 0.06, 0));
-  R.hips.add(mesh(box(0.08, 0.06, 0.03), gold, 0, 0.06, 0.21));
-  const tabLen = A.paul === 'mail' ? 0.62 : 0.5;
-  R.hips.add(mesh(box(0.3, tabLen, 0.02), cloth, 0, -tabLen / 2 + 0.05, 0.22));
-  R.hips.add(mesh(box(0.3, tabLen, 0.02), cloth, 0, -tabLen / 2 + 0.05, -0.22));
-  R.hips.add(mesh(box(0.04, 0.3, 0.025), gold, 0, -0.15, 0.235));
-  R.hips.add(mesh(box(0.18, 0.04, 0.025), gold, 0, -0.08, 0.235));
-  // torso
-  R.torso.add(mesh(cyl(0.2, 0.19, 0.3, 14), mail, 0, 0.12, 0));
-  if (A.paul === 'mail') {
-    R.chest.add(mesh(cyl(0.23, 0.21, 0.42, 16), mail, 0, 0.16, 0));
-    R.chest.add(mesh(cyl(0.245, 0.235, 0.36, 16, true), cloth, 0, 0.12, 0));      // surcoat
-    R.chest.add(mesh(box(0.05, 0.3, 0.02), gold, 0, 0.14, 0.245));
-    R.chest.add(mesh(box(0.2, 0.05, 0.02), gold, 0, 0.2, 0.245));
-    R.chest.add(mesh(cyl(0.2, 0.22, 0.05, 16), leather, 0, -0.05, 0));
-  } else {
-    const cuirass = mesh(sph(0.26, 18, 12, 0, Math.PI * 2, 0.35, 2.2), steel, 0, 0.2, 0.01);
-    cuirass.scale.set(1, 1.05, 0.85); R.chest.add(cuirass);
-    R.chest.add(mesh(box(0.02, 0.36, 0.02), gold, 0, 0.2, 0.225));
-    for (let i = 0; i < 3; i++) R.chest.add(mesh(cyl(0.2 - i * 0.005, 0.205, 0.035, 14), steelD, 0, -i * 0.045, 0));
-    // engraved chest emblem
-    R.chest.add(mesh(new THREE.TorusGeometry(0.06, 0.008, 6, 20), gold, 0, 0.22, 0.225));
+
+  // ------------------------------------------------ waist: faulds, tassets, mail skirt to the knees
+  R.hips.add(mesh(cyl(0.2, 0.245, 0.44, 18, true), mail, 0, -0.19, 0));                   // hauberk skirt (to above the knee)
+  for (let i = 0; i < 18; i++) {                                                         // ragged mail hem
+    const a = i / 18 * Math.PI * 2;
+    R.hips.add(mesh(new THREE.ConeGeometry(0.03, 0.06, 4), mail, Math.sin(a) * 0.24, -0.43, Math.cos(a) * 0.24, Math.PI, 0, 0));
   }
-  R.chest.add(mesh(cyl(0.12, 0.15, 0.08, 14), A.paul === 'mail' ? mail : steel, 0, 0.38, 0));
-  // pauldrons, arms, gauntlets
-  for (const [sh, el, hand, s] of [[R.lSh, R.lEl, R.lHand, 1], [R.rSh, R.rEl, R.rHand, -1]]) {
-    if (A.paul === 'mail') {
-      sh.add(mesh(sph(0.1, 12, 8), mail, 0, 0, 0));
-      sh.add(mesh(cyl(0.1, 0.13, 0.22, 10, true), cloth, 0, -0.08, 0));
-    } else {
-      for (let i = 0; i < 3; i++) {
-        const p = mesh(sph(0.15 - i * 0.015, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), i === 0 ? steel : steelD, 0.02 * s, 0.03 - i * 0.07, 0);
-        p.scale.set(1, 0.8, 1.05); p.rotation.z = -0.35 * s; sh.add(p);
-      }
-      sh.add(mesh(new THREE.TorusGeometry(0.13, 0.01, 5, 18, Math.PI), gold, 0.02 * s, 0.02, 0, 0, Math.PI / 2, -0.35 * s));
-      if (A.paul === 'spiked') {
-        for (let i = 0; i < 3; i++) sh.add(mesh(new THREE.ConeGeometry(0.03, 0.18, 6), gold, (0.05 + i * 0.03) * s, 0.12 - i * 0.03, -0.04 + i * 0.05, 0, 0, -0.5 * s));
-      }
+  for (let i = 0; i < 3; i++) R.hips.add(mesh(cyl(0.2 + i * 0.012, 0.21 + i * 0.012, 0.055, 18), i % 2 ? steelD : steel, 0, 0.06 - i * 0.05, 0));
+  for (const sd of [1, -1]) {                                                            // tassets over the front of the thighs
+    for (let i = 0; i < 3; i++) {
+      const t = mesh(box(0.17 - i * 0.012, 0.075, 0.025), i % 2 ? steelD : steel, 0.105 * sd, -0.09 - i * 0.065, 0.2 - i * 0.008, -0.12, 0.25 * sd, 0);
+      R.hips.add(t);
     }
-    sh.add(mesh(cyl(0.065, 0.06, 0.28, 10), mail, 0, -0.15, 0));
-    el.add(mesh(sph(0.065, 10, 8), steel, 0, 0, 0));
-    el.add(mesh(new THREE.ConeGeometry(0.06, 0.07, 6), steelD, 0, 0, -0.07, -Math.PI / 2, 0, 0));
-    el.add(mesh(cyl(0.065, 0.055, 0.24, 10), steel, 0, -0.12, 0));
-    el.add(mesh(cyl(0.075, 0.06, 0.08, 10), steelD, 0, -0.22, 0));
-    hand.add(mesh(box(0.08, 0.1, 0.09), steelD, 0, -0.03, 0));
-    for (let i = 0; i < 4; i++) hand.add(mesh(box(0.016, 0.05, 0.02), steel, -0.03 + i * 0.02, -0.09, 0.03));
+    R.hips.add(mesh(box(0.16, 0.012, 0.03), trim, 0.105 * sd, -0.06, 0.21, -0.12, 0.25 * sd, 0));
   }
-  // helmet
-  R.neck.add(mesh(cyl(0.07, 0.08, 0.1, 10), mail, 0, 0, 0));
+  R.hips.add(mesh(cyl(0.215, 0.215, 0.045, 18), leather, 0, 0.1, 0));                    // belt
+  R.hips.add(mesh(box(0.07, 0.055, 0.02), buckle, 0, 0.1, 0.22));
+  R.hips.add(mesh(box(0.035, 0.32, 0.02), leather, 0.17, -0.12, 0.13, 0, 0.5, 0.45));     // scabbard hanger
+  if (A.cloth !== A.cape) {                                                              // short surcoat front panel
+    R.hips.add(mesh(box(0.2, 0.42, 0.015), cloth, 0, -0.18, 0.225, -0.08, 0, 0));
+    R.hips.add(mesh(box(0.2, 0.015, 0.018), trim, 0, -0.39, 0.242, -0.08, 0, 0));
+  }
+
+  // ------------------------------------------------ torso: mail collar, breastplate with gold trim, plackart
+  R.torso.add(mesh(cyl(0.19, 0.2, 0.3, 16), mailD, 0, 0.12, 0));
+  const plack = mesh(sph(0.21, 18, 10, 0, Math.PI * 2, 1.2, 1.0), steelD, 0, 0.2, 0.02); plack.scale.set(1, 0.9, 0.85); R.torso.add(plack);
+  const breast = mesh(sph(0.27, 22, 14, 0, Math.PI * 2, 0.32, 1.9), steel, 0, 0.18, 0.012);
+  breast.scale.set(1, 1.02, 0.82); R.chest.add(breast);
+  R.chest.add(mesh(box(0.018, 0.4, 0.03), steelD, 0, 0.18, 0.215));                    // centre ridge
+  for (const sd of [1, -1]) {                                                            // gold trim lines (image 2)
+    R.chest.add(mesh(box(0.012, 0.34, 0.02), trim, 0.11 * sd, 0.16, 0.2, 0, 0, -0.18 * sd));
+    R.chest.add(mesh(new THREE.TorusGeometry(0.05, 0.006, 4, 12, Math.PI), trim, 0.12 * sd, 0.36, 0.17, -0.3, 0, 0));
+  }
+  R.chest.add(mesh(new THREE.TorusGeometry(0.255, 0.008, 4, 28, Math.PI), trim, 0, 0.0, 0.0, Math.PI / 2, 0, Math.PI));
+  R.chest.add(mesh(box(0.035, 0.04, 0.02), trim, 0, 0.22, 0.225));                        // small emblem
+  // leather straps crossing the chest (image 2)
+  for (const sd of [1, -1]) {
+    R.chest.add(mesh(box(0.035, 0.26, 0.02), leather, 0.12 * sd, 0.36, 0.13, 0.5, 0, 0));
+    R.chest.add(mesh(box(0.03, 0.025, 0.025), buckle, 0.12 * sd, 0.26, 0.19));
+  }
+  // mail collar + gorget
+  const collar = mesh(sph(0.2, 16, 8, 0, Math.PI * 2, 0, 1.2), mail, 0, 0.32, 0.02); collar.scale.set(1, 0.6, 1); R.chest.add(collar);
+  for (let i = 0; i < 3; i++) R.chest.add(mesh(cyl(0.11 - i * 0.008, 0.13 - i * 0.008, 0.035, 16), i % 2 ? steelD : steel, 0, 0.4 + i * 0.03, 0));
+
+  // ------------------------------------------------ arms: big layered pauldrons, couters with fans, gauntlets
+  for (const [sh, el, hand, sd] of [[R.lSh, R.lEl, R.lHand, 1], [R.rSh, R.rEl, R.rHand, -1]]) {
+    const pa = group(0.02 * sd, 0.04, 0); pa.rotation.z = -0.28 * sd; sh.add(pa);
+    pa.add(mesh(sph(0.17, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), steel, 0, 0, 0));        // main dome
+    for (let i = 0; i < 4; i++) {                                                            // lames hanging over the arm
+      const l = mesh(cyl(0.158 - i * 0.012, 0.168 - i * 0.012, 0.045, 18, true), i % 2 ? steelD : steel, 0, -0.03 - i * 0.04, 0);
+      l.scale.set(1, 1, 1.05); pa.add(l);
+      pa.add(mesh(new THREE.TorusGeometry(0.168 - i * 0.012, 0.005, 4, 20), i === 0 ? trim : steelD, 0, -0.05 - i * 0.04, 0, Math.PI / 2, 0, 0));
+    }
+    pa.add(mesh(box(0.02, 0.12, 0.2), steel, -0.11 * sd, 0.1, 0, 0, 0, 0.25 * sd));        // haute-piece (neck guard)
+    pa.add(mesh(box(0.012, 0.012, 0.2), trim, -0.115 * sd, 0.16, 0, 0, 0, 0.25 * sd));
+    if (A.spikes) for (let i = 0; i < 3; i++) pa.add(mesh(new THREE.ConeGeometry(0.028, 0.16, 6), trim, (0.06 + i * 0.03) * sd, 0.15 - i * 0.03, -0.05 + i * 0.05, 0, 0, -0.5 * sd));
+    sh.add(mesh(cyl(0.07, 0.065, 0.28, 12), steelD, 0, -0.16, 0));                         // rerebrace
+    // couter with fan
+    el.add(mesh(sph(0.07, 12, 10), steel, 0, 0, 0));
+    el.add(mesh(new THREE.ConeGeometry(0.06, 0.09, 8), steelD, 0, 0, -0.08, -Math.PI / 2, 0, 0));
+    const cf = mesh(cyl(0.07, 0.07, 0.012, 14), steel, 0.07 * sd, 0, -0.02, 0, 0, Math.PI / 2); cf.scale.set(1, 1, 0.75); el.add(cf);
+    el.add(mesh(cyl(0.066, 0.056, 0.22, 12), steel, 0, -0.12, 0));                         // vambrace
+    el.add(mesh(new THREE.ConeGeometry(0.085, 0.09, 12, 1, true), steelD, 0, -0.22, 0, Math.PI, 0, 0));   // flared gauntlet cuff
+    hand.add(mesh(box(0.085, 0.1, 0.095), steelD, 0, -0.035, 0));
+    for (let i = 0; i < 4; i++) hand.add(mesh(box(0.018, 0.055, 0.022), steel, -0.03 + i * 0.02, -0.095, 0.03));
+    hand.add(mesh(box(0.025, 0.05, 0.025), steel, 0.05 * sd, -0.05, 0.035));               // thumb
+  }
+
+  // ------------------------------------------------ helmet: armet with comb, rounded visor, breaths
+  R.neck.add(mesh(cyl(0.075, 0.085, 0.1, 12), mail, 0, 0, 0));
   const helm = group(0, 0.13, 0); R.head.add(helm);
-  const eyeMat = A.glow ? mat(A.glow, { emissive: new THREE.Color(A.glow), ei: 3 }) : mat(0x0a0a10);
-  if (A.helm === 'norman') {
-    helm.add(mesh(sph(0.15, 16, 10), mail, 0, -0.04, 0));                       // coif
-    helm.add(mesh(new THREE.ConeGeometry(0.14, 0.2, 16), steel, 0, 0.12, 0));
-    helm.add(mesh(new THREE.TorusGeometry(0.138, 0.014, 6, 24), gold, 0, 0.03, 0, Math.PI / 2, 0, 0));
-    helm.add(mesh(box(0.025, 0.14, 0.02), steel, 0, -0.03, 0.145));            // nasal
-    helm.add(mesh(sph(0.1, 12, 10), mat(0xe2b896), 0, -0.04, 0.06));          // face
-    helm.add(mesh(box(0.1, 0.015, 0.02), mat(0x1a1a20), 0, -0.01, 0.15));
-    helm.add(mesh(box(0.11, 0.05, 0.03), mat(0x6b4a2a), 0, -0.12, 0.13));     // beard
-  } else {
-    helm.add(mesh(cyl(0.135, 0.14, 0.26, 18), steel, 0, 0, 0));
-    helm.add(mesh(sph(0.135, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), steel, 0, 0.13, 0));
-    helm.add(mesh(box(0.24, 0.022, 0.03), eyeMat, 0, 0.03, 0.13));
-    helm.add(mesh(box(0.02, 0.14, 0.03), steelD, 0, -0.05, 0.135));
-    for (let i = 0; i < 6; i++) helm.add(mesh(box(0.012, 0.012, 0.02), mat(0x0a0a10), 0.03 + (i % 3) * 0.025, -0.05 - Math.floor(i / 3) * 0.03, 0.14));
-    helm.add(mesh(new THREE.TorusGeometry(0.138, 0.012, 6, 24), gold, 0, -0.12, 0, Math.PI / 2, 0, 0));
-    helm.add(mesh(new THREE.TorusGeometry(0.136, 0.01, 6, 24), gold, 0, 0.1, 0, Math.PI / 2, 0, 0));
-    helm.add(mesh(box(0.02, 0.2, 0.02), gold, 0, 0.18, 0.06, -0.6, 0, 0));       // crest ridge
+  const eyeMat = A.glow ? mat(A.glow, { emissive: new THREE.Color(A.glow), ei: 3 }) : dark;
+  const skull = mesh(sph(0.135, 20, 14), steel, 0, 0.03, -0.01); skull.scale.set(0.95, 1.05, 1.08); helm.add(skull);
+  helm.add(mesh(box(0.018, 0.07, 0.27), steelD, 0, 0.165, -0.01));                     // raised comb
+  helm.add(mesh(box(0.006, 0.02, 0.24), trim, 0, 0.205, -0.01));
+  const visor = mesh(sph(0.12, 16, 10, -Math.PI / 2, Math.PI, 0.6, 1.6), steel, 0, -0.01, 0.06);
+  visor.scale.set(1.0, 1.0, 1.25); helm.add(visor);                                      // projecting visor
+  helm.add(mesh(box(0.2, 0.018, 0.04), eyeMat, 0, 0.035, 0.135));                       // vision slit
+  helm.add(mesh(box(0.21, 0.012, 0.03), steelD, 0, 0.056, 0.13));                       // brow reinforcement
+  for (let i = 0; i < 6; i++) {                                                          // breathing holes
+    helm.add(mesh(cyl(0.01, 0.01, 0.03, 6), dark, -0.05 + (i % 3) * 0.05, -0.04 - Math.floor(i / 3) * 0.035, 0.15, Math.PI / 2, 0, 0));
   }
-  if (A.helm === 'great') {
-    const plume = group(0, 0.27, -0.02); helm.add(plume);
-    for (let i = 0; i < 9; i++) plume.add(mesh(new THREE.ConeGeometry(0.035, 0.42, 6), cloth, (i % 2 - 0.5) * 0.02, 0.12, -0.02 - i * 0.025, -0.5 - i * 0.15, 0, 0));
-    R.plume = plume;
-  } else if (A.helm === 'winged') {
+  for (const sd of [1, -1]) helm.add(mesh(new THREE.TorusGeometry(0.025, 0.006, 5, 12), trim, 0.11 * sd, 0.0, 0.07, 0, Math.PI / 2, 0));   // visor pivots
+  for (let i = 0; i < 3; i++) helm.add(mesh(cyl(0.1 + i * 0.012, 0.11 + i * 0.012, 0.03, 16), i % 2 ? steelD : steel, 0, -0.13 - i * 0.025, -0.005));   // gorget
+  if (A.helm === 'winged') {
     for (const sd of [1, -1]) {
-      const wing = group(0.14 * sd, 0.06, -0.02); helm.add(wing);
-      for (let i = 0; i < 5; i++) {
-        const f = mesh(box(0.012, 0.3 - i * 0.04, 0.05), mat(0xffffff, { emissive: new THREE.Color(0x404040) }), 0.03 * sd, 0.1 + i * 0.01, -0.04 * i, -0.35 - i * 0.2, 0, -0.45 * sd);
-        wing.add(f);
-      }
+      const wing = group(0.13 * sd, 0.05, -0.03); helm.add(wing);
+      for (let i = 0; i < 5; i++) wing.add(mesh(box(0.012, 0.3 - i * 0.04, 0.05), mat(0xffffff, { emissive: new THREE.Color(0x404040) }), 0.03 * sd, 0.1 + i * 0.01, -0.04 * i, -0.35 - i * 0.2, 0, -0.45 * sd));
     }
   } else if (A.helm === 'horned') {
     for (const sd of [1, -1]) {
-      const horn = group(0.12 * sd, 0.12, 0); helm.add(horn);
+      const horn = group(0.12 * sd, 0.1, 0); helm.add(horn);
       let px = 0, py = 0, r = 0.04;
       for (let i = 0; i < 6; i++) {
-        const seg = mesh(cyl(r * 0.8, r, 0.09, 8), mat(0xd8d0c0), px, py, 0, 0, 0, -(0.9 - i * 0.28) * sd);
-        horn.add(seg);
-        px += Math.sin((0.9 - i * 0.28) * sd) * 0.075; py += Math.cos((0.9 - i * 0.28)) * 0.075; r *= 0.8;
+        horn.add(mesh(cyl(r * 0.8, r, 0.09, 8), mat(0xd8d0c0), px, py, 0, 0, 0, -(0.9 - i * 0.28) * sd));
+        px += Math.sin((0.9 - i * 0.28) * sd) * 0.075; py += Math.cos(0.9 - i * 0.28) * 0.075; r *= 0.8;
       }
     }
+  } else if (armor === 0) {
+    const plume = group(0, 0.2, -0.08); helm.add(plume);
+    for (let i = 0; i < 7; i++) plume.add(mesh(new THREE.ConeGeometry(0.03, 0.36, 6), mat(0xe9eef2), (i % 2 - 0.5) * 0.02, 0.1, -0.02 - i * 0.025, -0.7 - i * 0.14, 0, 0));
+    R.plume = plume;
   }
-  // cape
-  const cape = group(0, 0.32, -0.2); R.chest.add(cape);
+
+  // ------------------------------------------------ long cape from the shoulders (image 2)
+  const cape = group(0, 0.36, -0.2); R.chest.add(cape);
   const capeSegs = [];
   let parent = cape;
-  const capeMat = mat(A.cape, { rough: 0.85 });
-  for (let i = 0; i < 5; i++) {
+  const capeMat = mat(A.cape, { rough: 0.85, side: THREE.DoubleSide });
+  for (let i = 0; i < 6; i++) {
     const seg = group(0, i === 0 ? 0 : -0.22, 0);
-    seg.add(mesh(box(0.46 + i * 0.05, 0.23, 0.02), capeMat, 0, -0.11, 0));
-    if (A.helm === 'horned' && i === 4) for (let k = -2; k <= 2; k++) seg.add(mesh(new THREE.ConeGeometry(0.05, 0.12, 3), capeMat, k * 0.1, -0.27, 0, Math.PI, 0, 0));
+    seg.add(mesh(box(0.5 + i * 0.045, 0.23, 0.015), capeMat, 0, -0.11, 0));
+    if (i === 5) for (let k = -3; k <= 3; k++) seg.add(mesh(new THREE.ConeGeometry(0.045, 0.1 + (k * 7 % 3) * 0.05, 3), capeMat, k * 0.105, -0.26, 0, Math.PI, 0, 0));
     parent.add(seg); capeSegs.push(seg); parent = seg;
   }
   R.cape = capeSegs;
-  // shield
-  let shield;
-  if (A.shield === 'round') shield = roundShield();
-  else if (A.shield === 'heater') shield = heaterShield(A.cloth, A.steel);
-  else shield = kiteShield(A.helm === 'horned' ? 0x1c1c24 : A.cloth, A.trim, A.helm === 'horned' ? A.trim : 0xe9d38a);
-  shield.position.set(0.1, -0.1, 0.05);
+
+  // ------------------------------------------------ large heater shield
+  const shield = heaterShield(A.shieldBody, A.trim);
+  shield.scale.set(1.25, 1.35, 1.1);
+  shield.position.set(0.1, -0.12, 0.06);
   shield.rotation.set(0, Math.PI / 2 + 0.25, 0);
   R.lEl.add(shield);
   R.shield = shield;
