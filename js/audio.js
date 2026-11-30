@@ -6,6 +6,7 @@ const LIST = {
   amb_night: 1, amb_day: 1, water_creek: 1, water_lap: 1,
   step_grass: 5, run_grass: 3, step_dirt: 3, step_snow: 3, step_rock: 2, land_grass: 1,
   whoosh_s: 3, whoosh_m: 3, swoosh: 3, impact_metal: 1, impact_thud: 1, gear: 4, cloth: 4,
+  roar: 2, orb: 2, blast: 2, hurt: 3,
 };
 
 export class Sound {

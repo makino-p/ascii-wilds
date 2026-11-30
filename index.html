@@ -65,6 +65,14 @@
   #hud.on { display: block; }
   #hud .tl { position: absolute; left: 12px; top: max(10px, env(safe-area-inset-top)); font-size: 12px; color: #a9cfc1; text-shadow: 0 0 6px #000; }
   #hud .tl b { letter-spacing: .2em; color: #fff; }
+  #hp { margin-top: 6px; width: 180px; height: 5px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.15); }
+  #hp i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #ff5a4a, #ffb04a); box-shadow: 0 0 8px rgba(255,120,60,.7); transition: width .25s; }
+  #hp.low i { animation: hpPulse .6s infinite alternate; }
+  @keyframes hpPulse { to { opacity: .35; } }
+  #hurt { position: fixed; inset: 0; pointer-events: none; z-index: 4; opacity: 0;
+    background: radial-gradient(ellipse at center, rgba(255,40,20,0) 45%, rgba(255,40,20,.55) 100%); }
+  #hurt.on { animation: hurtFlash .6s ease-out; }
+  @keyframes hurtFlash { from { opacity: 1; } to { opacity: 0; } }
   #help { position: absolute; right: 12px; bottom: 12px; font-size: 11px; line-height: 1.6; color: #a9cfc1;
     border: 1px solid var(--line); background: rgba(3, 8, 9, .6); padding: 8px 12px; white-space: pre; }
   #help.hide { display: none; }
@@ -86,6 +94,7 @@
     font: 700 15px "JetBrains Mono", monospace; }
   .btn.down { background: rgba(120, 220, 180, .3); }
   #bAtk { width: 84px; height: 84px; right: calc(22px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); font-size: 26px; }
+  #bX { right: 242px; }
   #bJump { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(100px + env(safe-area-inset-bottom)); font-size: 22px; }
   #bDash { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
   .sm { width: 40px; height: 40px; font-size: 13px; top: calc(36px + env(safe-area-inset-top)); }
@@ -126,11 +135,13 @@
 </div>
 
 <div id="hud">
-  <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span></div>
+  <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span>
+    <div id="hp"><i id="hpbar"></i></div></div>
   <div id="fps"></div>
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
 Shift — бег (×2)             Пробел — прыжок, Shift+Пробел — прыжок ×2
 Правая кнопка / J — удар     K — рывок     V — вид камеры   колесо — зум
+X — дракон атакует / улетает (удар по сгустку света отбивает его)
 1–4 или R — оружие          Z — доспехи рыцаря
 T — день (солнце) / ночь (луна)   N — звук   M — карта
 G — качество   F — экран    Esc — курсор, ещё раз — меню</div>
@@ -138,12 +149,14 @@ G — качество   F — экран    Esc — курсор, ещё раз
 <div id="pause">НАЖМИТЕ, ЧТОБЫ ПРОДОЛЖИТЬ<small>мышь — камера · правая кнопка — удар · Esc ещё раз — меню героя</small></div>
 <div id="map"><div><canvas id="mapc"></canvas></div></div>
 <div id="toast"></div>
+<div id="hurt"></div>
 
 <div id="touch">
   <div id="stick"><i></i></div>
   <div class="btn" id="bAtk">⚔</div>
   <div class="btn" id="bDash">»</div>
   <div class="btn" id="bJump">⤒</div>
+  <div class="btn sm" id="bX">🐉</div>
   <div class="btn sm" id="bT">☾</div>
   <div class="btn sm" id="bM">M</div>
   <div class="btn sm" id="bE">≡</div>

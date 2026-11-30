@@ -47,9 +47,10 @@ function packChunk(c) {
     out.trees = f32(c.get('trees'));
     out.rocks = f32(c.get('rocks'));
     out.props = f32(c.get('props'));
+    out.branches = f32(c.get('branches'));
     out.leafPos = f32(c.get('leaf_pos'));
     out.leafCol = u8(c.get('leaf_col'));
-    tr.push(out.height.buffer, out.color.buffer, out.trees.buffer, out.rocks.buffer, out.props.buffer, out.leafPos.buffer, out.leafCol.buffer);
+    tr.push(out.height.buffer, out.color.buffer, out.trees.buffer, out.rocks.buffer, out.props.buffer, out.branches.buffer, out.leafPos.buffer, out.leafCol.buffer);
   } else {
     out.grassPos = f32(c.get('grass_pos'));
     out.grassCol = u8(c.get('grass_col'));
@@ -104,13 +105,14 @@ onmessage = async (ev) => {
       const r = stepFn(m.dt, m.mx, m.mz, m.events, m.held || 0);
       const st = r.get(0).toJs();
       const cues = r.get(1);
+      const balls = r.get(2).toJs();
       r.destroy();
       const t0 = performance.now();
       let left = 0;
       do { left = workFn(1); } while (left > 0 && performance.now() - t0 < 4);
       const [chunks, transfer] = collect();
       schedulePump();
-      postMessage({ type: 'state', id: m.id, state: st, cues, chunks, pending: left }, transfer);
+      postMessage({ type: 'state', id: m.id, state: st, cues, balls, chunks, pending: left }, transfer);
       return;
     }
     if (m.type === 'minimap') {

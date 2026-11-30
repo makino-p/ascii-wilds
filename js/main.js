@@ -8,6 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { AsciiPass, makeAtlas } from './ascii.js';
 import { Sound } from './audio.js';
+import { Dragon } from './dragon.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
 const VERSION = '2.0.0';
@@ -204,7 +205,6 @@ const grassMat = strokeMaterial(1.0, 1.0);
 const leafMat = strokeMaterial(0.22, 0.0);
 
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-const trunkMat = new THREE.MeshStandardMaterial({ color: 0x9a7d68, roughness: 0.95, emissive: 0x1a120c });
 const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true });
 
 const waterMat = new THREE.ShaderMaterial({
@@ -345,45 +345,6 @@ scene.add(heroLight);
 
 // =================================================================== geometry protos
 function seededRand(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
-const broadTrunk = (() => {
-  const parts = [new THREE.CylinderGeometry(0.032, 0.055, 0.78, 9).translate(0, 0.39, 0)];
-  const r = seededRand(7);
-  for (let i = 0; i < 6; i++) {
-    const len = 0.22 + r() * 0.12;
-    const g = new THREE.CylinderGeometry(0.008, 0.018, len, 6).translate(0, len / 2, 0);
-    g.rotateZ(0.7 + r() * 0.4); g.rotateY(i / 6 * Math.PI * 2 + r());
-    g.translate(0, 0.42 + r() * 0.3, 0);
-    parts.push(g);
-  }
-  for (let i = 0; i < 4; i++) {           // roots
-    const g = new THREE.ConeGeometry(0.03, 0.14, 5).rotateZ(1.25).rotateY(i * Math.PI / 2 + 0.4).translate(0, 0.02, 0);
-    parts.push(g);
-  }
-  return mergeGeometries(parts.map((g) => g.toNonIndexed()));
-})();
-// sakura: short leaning trunk that splits into spreading, twisting branches
-const pineTrunk = (() => {
-  const parts = [];
-  const seg = (x0, y0, z0, x1, y1, z1, r0, r1) => {
-    const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), d = b.clone().sub(a);
-    const g = new THREE.CylinderGeometry(r1, r0, d.length(), 7).translate(0, d.length() / 2, 0);
-    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()));
-    g.translate(a.x, a.y, a.z);
-    parts.push(g.toNonIndexed());
-  };
-  seg(0, 0, 0, 0.04, 0.3, 0.02, 0.07, 0.055);
-  seg(0.04, 0.3, 0.02, -0.02, 0.5, 0.0, 0.055, 0.045);
-  const r = seededRand(31);
-  for (let i = 0; i < 5; i++) {
-    const a = i / 5 * Math.PI * 2 + r() * 0.6, L = 0.28 + r() * 0.12;
-    const mx = Math.cos(a) * L * 0.55, mz = Math.sin(a) * L * 0.55;
-    seg(-0.02, 0.48, 0, mx, 0.62 + r() * 0.08, mz, 0.035, 0.022);
-    seg(mx, 0.66, mz, Math.cos(a + 0.3) * L, 0.78 + r() * 0.1, Math.sin(a + 0.3) * L, 0.022, 0.01);
-  }
-  for (let i = 0; i < 3; i++) parts.push(new THREE.ConeGeometry(0.035, 0.12, 5).rotateZ(1.2).rotateY(i * 2.1).translate(0, 0.02, 0).toNonIndexed());
-  return mergeGeometries(parts);
-})();
-const sakuraBark = new THREE.MeshStandardMaterial({ color: 0x8c6470, roughness: 0.95, emissive: 0x1c1014 });
 const rockGeos = [0, 1, 2, 3].map((v) => {
   const g = new THREE.IcosahedronGeometry(1, v % 2);
   const p = g.attributes.position;
@@ -423,6 +384,50 @@ const stemMat = new THREE.MeshStandardMaterial({ color: 0xd8e0d0, roughness: 0.9
 const capMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 1.3, 1.2) });
 const lanterns = [];          // world positions of lantern flames (for the light pool)
 
+// tapered cylinders for all branch segments of a chunk, built straight into buffers
+const SIDES = 6;
+function branchGeometry(B) {
+  const n = B.length / 11;
+  const pos = new Float32Array(n * SIDES * 2 * 3), nor = new Float32Array(n * SIDES * 2 * 3), col = new Float32Array(n * SIDES * 2 * 3);
+  const idx = new Uint32Array(n * SIDES * 6);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), u = new THREE.Vector3(), w = new THREE.Vector3(), r = new THREE.Vector3();
+  let v = 0, t = 0;
+  for (let k = 0; k < n; k++) {
+    const o = k * 11;
+    a.set(B[o], B[o + 1], B[o + 2]); b.set(B[o + 3], B[o + 4], B[o + 5]);
+    d.subVectors(b, a).normalize();
+    u.set(Math.abs(d.y) < 0.9 ? 0 : 1, Math.abs(d.y) < 0.9 ? 1 : 0, 0).cross(d).normalize();
+    w.crossVectors(d, u);
+    const base = v;
+    for (let e = 0; e < 2; e++) {
+      const c = e ? b : a, rad = B[o + 6 + e], shade = e ? 1.0 : 0.85;
+      for (let i = 0; i < SIDES; i++) {
+        const ang = i / SIDES * Math.PI * 2;
+        r.copy(u).multiplyScalar(Math.cos(ang)).addScaledVector(w, Math.sin(ang));
+        pos[v * 3] = c.x + r.x * rad; pos[v * 3 + 1] = c.y + r.y * rad; pos[v * 3 + 2] = c.z + r.z * rad;
+        nor[v * 3] = r.x; nor[v * 3 + 1] = r.y; nor[v * 3 + 2] = r.z;
+        // a little bark variation around the trunk
+        const bv = shade * (0.85 + 0.3 * ((i * 7 + k * 3) % 5) / 4);
+        col[v * 3] = B[o + 8] * bv; col[v * 3 + 1] = B[o + 9] * bv; col[v * 3 + 2] = B[o + 10] * bv;
+        v++;
+      }
+    }
+    for (let i = 0; i < SIDES; i++) {
+      const i0 = base + i, i1 = base + (i + 1) % SIDES, j0 = i0 + SIDES, j1 = i1 + SIDES;
+      idx[t++] = i0; idx[t++] = i1; idx[t++] = j0; idx[t++] = i1; idx[t++] = j1; idx[t++] = j0;
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  return g;
+}
+const protoGeos = new Set([lanternStone, lanternFire, logGeo, mushStem, mushCap]);
+const barkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, emissive: 0x18100c });
+
 // =================================================================== chunks
 const chunks = new Map();   // key -> { base, grass, reqBase, reqGrass, heights, x0, z0 }
 const key = (cx, cz) => cx + ',' + cz;
@@ -448,22 +453,14 @@ function buildBase(c) {
   geo.computeVertexNormals();
   const g = new THREE.Group();
   g.add(new THREE.Mesh(geo, terrainMat));
-  // trees: trunks as instances
+  // trees: every trunk/branch is unique (python skeleton) -> one merged mesh per chunk
   const T = c.trees, nt = T.length / 7;
-  const broad = [], pine = [];
-  for (let i = 0; i < nt; i++) (T[i * 7 + 4] === 1 ? pine : broad).push(i);
-  for (const [list, geom, m] of [[broad, broadTrunk, trunkMat], [pine, pineTrunk, sakuraBark]]) {
-    if (!list.length) continue;
-    const im = new THREE.InstancedMesh(geom, m, list.length);
-    im.userData.tree = true; im.visible = QUALITY[quality].trees;
-    list.forEach((i, n) => {
-      const h = T[i * 7 + 3];
-      tmpP.set(T[i * 7], T[i * 7 + 1], T[i * 7 + 2]);
-      tmpQ.setFromAxisAngle(UP, T[i * 7 + 5]);
-      tmpS.set(h, h, h);
-      im.setMatrixAt(n, tmpM.compose(tmpP, tmpQ, tmpS));
-    });
-    g.add(im);
+  const pine = [];
+  for (let i = 0; i < nt; i++) if (T[i * 7 + 4] === 1) pine.push(i);
+  if (c.branches.length) {
+    const bm = new THREE.Mesh(branchGeometry(c.branches), barkMat);
+    bm.userData.tree = true; bm.visible = QUALITY[quality].trees;
+    g.add(bm);
   }
   // rocks
   const Rk = c.rocks, nr = Rk.length / 7;
@@ -544,7 +541,7 @@ function disposeObj(o) {
   if (!o) return;
   scene.remove(o);
   o.traverse((m) => {
-    if (m.geometry && m.geometry !== broadTrunk && m.geometry !== pineTrunk && !rockGeos.includes(m.geometry)) m.geometry.dispose();
+    if (m.geometry && !rockGeos.includes(m.geometry) && !protoGeos.has(m.geometry)) m.geometry.dispose();
     if (m.isInstancedMesh) m.dispose();
   });
 }
@@ -624,6 +621,62 @@ const blob = new THREE.Mesh(new THREE.CircleGeometry(0.62, 24).rotateX(-Math.PI 
 }));
 scene.add(blob);
 
+// =================================================================== dragon + light orbs
+const dragon = new Dragon(scene);
+const orbs = new Map();     // id -> { p, target }
+const OMAX = 24, OB = 10;
+const orbGeo = new THREE.BufferGeometry();
+const orbPos = new Float32Array(OMAX * OB * 3), orbCol = new Float32Array(OMAX * OB * 3), orbSize = new Float32Array(OMAX * OB);
+orbGeo.setAttribute('position', new THREE.BufferAttribute(orbPos, 3));
+orbGeo.setAttribute('pcol', new THREE.BufferAttribute(orbCol, 3));
+orbGeo.setAttribute('psize', new THREE.BufferAttribute(orbSize, 1));
+const orbPoints = new THREE.Points(orbGeo, null);
+orbPoints.frustumCulled = false;
+const orbLight = new THREE.PointLight(0xff9a40, 0, 12, 1.4);
+scene.add(orbLight);
+function updateOrbs(dt, t) {
+  let n = 0;
+  let first = null;
+  for (const o of orbs.values()) {
+    o.p.lerp(o.target, Math.min(1, dt * 12));
+    if (!first) first = o.p;
+    // a "clot of light": several soft blobs boiling around a white-hot core
+    for (let k = 0; k < OB && n < OMAX * OB; k++) {
+      const ph = t * (3 + k * 0.7) + k * 2.1 + o.seed;
+      const rr = k === 0 ? 0 : 0.12 + 0.22 * ((k * 37) % 10) / 10;
+      orbPos[n * 3] = o.p.x + Math.sin(ph) * rr; orbPos[n * 3 + 1] = o.p.y + Math.cos(ph * 1.3) * rr * 0.8; orbPos[n * 3 + 2] = o.p.z + Math.sin(ph * 0.7 + 1) * rr;
+      const hot = k === 0 ? 1 : 0.35 + 0.3 * Math.sin(ph * 2);
+      orbCol[n * 3] = 2.6 * hot + 0.9; orbCol[n * 3 + 1] = 1.7 * hot + 0.35; orbCol[n * 3 + 2] = 0.9 * hot + 0.08;
+      orbSize[n] = k === 0 ? 0.55 : 0.28 + 0.15 * Math.sin(ph);
+      n++;
+    }
+    // embers trailing behind
+    if (Math.random() < 0.8) emit(o.p.x, o.p.y, o.p.z, (Math.random() - 0.5) * 1.2, (Math.random() - 0.3) * 1.2, (Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 0.4, 2.2, 1.0, 0.3, 0.07, -0.5, 0.96);
+  }
+  orbGeo.setDrawRange(0, n);
+  for (const k of ['position', 'pcol', 'psize']) orbGeo.attributes[k].needsUpdate = true;
+  if (first && QUALITY[quality].lights > 0) { orbLight.position.copy(first); orbLight.intensity = 7 + Math.sin(t * 20) * 1.2; }
+  else orbLight.intensity = 0;
+}
+function syncOrbs(list) {
+  const seen = new Set();
+  for (let i = 0; i < list.length; i += 4) {
+    const id = list[i];
+    seen.add(id);
+    let o = orbs.get(id);
+    const p = new THREE.Vector3(list[i + 1], list[i + 2], list[i + 3]);
+    if (!o) { o = { p: p.clone(), target: p, seed: Math.random() * 10 }; orbs.set(id, o); }
+    else o.target = p;
+  }
+  for (const id of [...orbs.keys()]) if (!seen.has(id)) orbs.delete(id);
+}
+function burst(x, y, z, n, r, g, b, speed, size = 0.07) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, e = Math.random() * 2 - 1, v = speed * (0.4 + Math.random() * 0.6);
+    emit(x, y, z, Math.cos(a) * Math.sqrt(1 - e * e) * v, e * v + 1, Math.sin(a) * Math.sqrt(1 - e * e) * v, 0.5 + Math.random() * 0.5, r, g, b, size, 4, 0.92);
+  }
+}
+
 // =================================================================== FX
 // slash crescent
 const slashGeo = new THREE.RingGeometry(0.55, 2.5, 48, 4, 0, Math.PI * 1.35).rotateX(-Math.PI / 2);
@@ -680,6 +733,8 @@ const pMat = fxBlend(new THREE.ShaderMaterial({
 const points = new THREE.Points(pGeo, pMat);
 points.frustumCulled = false;
 scene.add(points);
+orbPoints.material = pMat;
+scene.add(orbPoints);
 const parts = [];
 function emit(x, y, z, vx, vy, vz, life, r, g, b, size, grav = 9.8, drag = 0.98) {
   if (parts.length >= PMAX) parts.shift();
@@ -794,6 +849,7 @@ function spawnGhost(h, idx) {
 // =================================================================== worker
 const worker = new Worker('js/worker.js?v=' + VERSION);
 let ready = false, inFlight = false, stepId = 0;
+const dragonState = { p: new THREE.Vector3(), v: new THREE.Vector3(), mode: 0 };
 const state = window.AW.state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, reach: 2.5, weapon: 0, jumpH: 0, air: false, landT: 9, sprint: false, vy: 0, landV: 0, vx: 0, vz: 0, vyS: 0, time: 0 };
 let pendingEvents = [];
 window.AW.ev = (e) => pendingEvents.push(e);
@@ -814,7 +870,9 @@ worker.onmessage = (ev) => {
     const s = m.state, now = performance.now() / 1000;
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
-    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], time: now });
+    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, time: now });
+    dragonState.p.set(s[20], s[21], s[22]); dragonState.v.set(s[23], s[24], s[25]); dragonState.mode = s[26];
+    if (m.balls) syncOrbs(m.balls);
     for (const c of m.chunks) onChunk(c);
     handleCues(m.cues);
     if (gameMode === 'loading' && m.pending === 0 && [...chunks.values()].filter((e) => e.base).length >= 9) startMenu();
@@ -849,6 +907,35 @@ function handleCues(cues) {
         emit(state.x + dx * r, Math.max(gy, 0) + 0.25, state.z + dz * r, dx * 2 + fwd.x, 2 + Math.random() * 3, dz * 2 + fwd.z, 0.7 + Math.random() * 0.6, 0.25, 0.75, 0.45, 0.05, 6, 0.95);
       }
       for (let i = 0; i < 14; i++) emit(state.x + fwd.x * 1.4, state.y + 1.1, state.z + fwd.z * 1.4, (Math.random() - 0.5) * 6, Math.random() * 4, (Math.random() - 0.5) * 6, 0.35, h.slashColor.r * 3, h.slashColor.g * 3, h.slashColor.b * 3, 0.05, 4, 0.9);
+    } else if (c === 'roar') {
+      sound.play('roar', 0.9, 0.55);
+      toast(dragonState.mode ? 'Дракон уходит в небо' : 'Дракон атакует!');
+    } else if (c.startsWith('fire:')) {
+      dragon.breath = 0.5;
+      sound.play('orb', 0.75, 0.8);
+      if (Math.random() < 0.4) sound.play('roar', 0.35, 0.7);
+    } else if (c.startsWith('boom:')) {
+      const [x, y, z] = c.slice(5).split(':').map(Number);
+      burst(x, y + 0.2, z, 40, 2.4, 1.1, 0.3, 6);
+      spawnRipple(x, z); trample(x, z, 2.2, 0, 0, 1, true);
+      const d = Math.hypot(x - state.x, z - state.z);
+      sound.play('blast', Math.max(0.15, 0.9 - d * 0.03), 1.0);
+      if (d < 12) shake = Math.max(shake, 0.25);
+    } else if (c.startsWith('parry:')) {
+      const [x, y, z] = c.slice(6).split(':').map(Number);
+      burst(x, y, z, 50, 2.6, 2.2, 1.4, 8, 0.06);
+      sound.play('impact_metal', 0.9, 1.5); sound.play('blast', 0.4, 1.6);
+      toast('Отбито!');
+    } else if (c.startsWith('hurt:')) {
+      const [x, y, z] = c.slice(5).split(':').map(Number);
+      burst(x, y, z, 45, 2.4, 0.9, 0.3, 6);
+      sound.play('hurt', 0.9, state.hero ? 0.9 : 1.05); sound.play('blast', 0.6, 1.2);
+      $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on');
+      shake = 0.4;
+    } else if (c === 'down') {
+      toast('Повержен…');
+    } else if (c === 'revive') {
+      toast('Снова в строю'); sound.play('roar', 0.5, 0.5);
     } else if (c === 'jump' || c === 'jump2') {
       sound.play(state.hero ? 'gear' : 'cloth', 0.5, 1.1);
       sound.play('whoosh_s', c === 'jump2' ? 0.45 : 0.25, 0.7);
@@ -912,6 +999,7 @@ addEventListener('keydown', (e) => {
   const map = { Space: 'jump', KeyJ: 'attack', KeyK: 'dash', KeyL: 'dash' };
   if (map[e.code]) pendingEvents.push(map[e.code]);
   if (e.code === 'KeyT') toggleDay();
+  if (e.code === 'KeyX') pendingEvents.push('dragon');
   if (e.code === 'KeyN') { sound.setMuted(!sound.muted); toast(sound.muted ? 'Звук выключен' : 'Звук включён'); }
   if (e.code === 'KeyV' || e.code === 'KeyC') setCamMode(cam.mode + 1);
   if (/^Digit[1-4]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
@@ -992,6 +1080,7 @@ function touchBtn(id, fn) {
 touchBtn('bAtk', () => pendingEvents.push('attack'));
 touchBtn('bDash', () => pendingEvents.push('dash'));
 touchBtn('bJump', () => pendingEvents.push('jump'));
+touchBtn('bX', () => pendingEvents.push('dragon'));
 touchBtn('bT', () => toggleDay());
 touchBtn('bM', () => toggleMap());
 touchBtn('bE', () => openMenu());
@@ -1123,6 +1212,11 @@ function frame(nowMs) {
     } else {
       h.root.position.set(hx, hy, hz);
       h.root.rotation.y = state.yaw;
+      // knocked down by the dragon: fall on the back, then get up again
+      const downK = state.down ? Math.min(1, (h.root.userData.downT = (h.root.userData.downT || 0) + dt) / 0.5) : 0;
+      if (!state.down) h.root.userData.downT = 0;
+      h.root.rotation.x = -1.35 * downK;
+      h.root.position.y += 0.25 * downK;
       animate(h, state, now);
     }
   });
@@ -1214,6 +1308,10 @@ function frame(nowMs) {
   rim.position.set(hh.x - (camera.position.x - hh.x), hh.y + 6, hh.z - (camera.position.z - hh.z));
   rim.target.position.copy(hh);
   rim.intensity = 0.9 * (1 - day * 0.7);
+  if (QUALITY[quality].trees || true) dragon.update(dragonState.p, dragonState.v, dt, now);
+  updateOrbs(dt, now);
+  $('hpbar').style.width = (state.hp ?? 100) + '%';
+  $('hp').classList.toggle('low', (state.hp ?? 100) < 35);
   updatePetals(hh.x, hh.z, dt);
   updateParticles(dt);
   updateFireflies(now, hh.x, hh.z, dt);

@@ -118,7 +118,8 @@ class World:
             "cx": cx, "cz": cz, "x0": x0, "z0": z0,
             "height": H.astype(np.float32),
             "color": col.astype(np.float32),
-            "trees": self._trees(x0, z0),
+            "trees": (trees := self._trees(x0, z0)),
+            "branches": self._skeletons(trees)[0],
             "rocks": self._rocks(x0, z0),
             "props": self._props(x0, z0),
         }
@@ -176,7 +177,7 @@ class World:
         pine = ((hv < 0.4) & (h < 9.0)).astype(np.float32)          # 1 = sakura
         autumn = (fbm(cx / 160.0 - 20.0, cz / 160.0 + 7.0, self.seed + 21, 2) > 0.56) & (pine < 0.5)
         pine = np.where(autumn, 2.0, pine).astype(np.float32)
-        height = np.where(pine == 1.0, 4.2 + 2.6 * hs, 5.5 + 6.0 * hs)
+        height = np.where(pine == 1.0, 2.6 + 1.6 * hs, 3.2 + 2.6 * hs)      # low, bonsai-like trees
         rot = hv * 6.283
         # x, y, z, height, type(0 broad / 1 pine), rot, seed
         return np.stack([cx, h - 0.15, cz, height, pine, rot, hs * 1000.0], 1).astype(np.float32)
@@ -245,77 +246,133 @@ class World:
         return P0, P1, C
 
     # --------------------------------------------------------------- foliage
+    # ------------------------------------------------------------- skeletons
+    def _skeleton(self, x, y, z, H, kind, seed):
+        """One unique tree: S-curved leaning trunk, root flare, horizontal
+        bonsai branches with sub-branches. Returns (segments, pads)."""
+        rng = np.random.default_rng(int(seed * 7919) + int(x * 13) * 31 + int(z * 7))
+        segs, pads = [], []
+        r = H * (0.075 if kind == 1 else 0.06)
+        base = np.array([x, y, z])
+        # root flare
+        for k in range(4):
+            a = k * 1.5708 + rng.uniform(-0.4, 0.4)
+            e = base + np.array([np.cos(a) * r * 3.2, -0.06, np.sin(a) * r * 3.2])
+            segs.append((base + np.array([0, r * 1.5, 0]), e, r * 0.75, r * 0.15))
+        # trunk: curve that leans and twists like an S
+        lean_a = rng.uniform(0, 6.283)
+        lean = np.array([np.cos(lean_a), 0, np.sin(lean_a)])
+        side = np.array([-lean[2], 0, lean[0]])
+        n = 6
+        L = H * 0.6 / n
+        d = np.array([0, 1.0, 0]) + lean * rng.uniform(0.2, 0.75)
+        d /= np.linalg.norm(d)
+        phase = rng.uniform(0, 6.283)
+        swing = rng.uniform(0.35, 0.8)
+        p = base.copy()
+        pts, rads = [p], [r]
+        for i in range(n):
+            d = d + side * np.sin(i * 1.1 + phase) * swing * 0.5 + lean * np.cos(i * 0.9 + phase) * 0.18 \
+                + rng.normal(size=3) * 0.08
+            d[1] = max(d[1], 0.45)
+            d /= np.linalg.norm(d)
+            q = p + d * L
+            r1 = r * (1.0 - 0.5 * (i + 1) / n)
+            segs.append((p, q, r, r1))
+            p, r = q, r1
+            pts.append(p); rads.append(r)
+        pads.append((p + np.array([0, H * 0.04, 0]), H * rng.uniform(0.2, 0.26)))
+        # branches: mostly horizontal, drooping then lifting at the tips
+        nb = int(rng.integers(3, 6))
+        az0 = rng.uniform(0, 6.283)
+        for b in range(nb):
+            i = int(rng.integers(2, n + 1))
+            q, rr = pts[i], rads[i] * 0.6
+            az = az0 + b * 6.283 / nb + rng.uniform(-0.5, 0.5)
+            el = rng.uniform(-0.15, 0.4)
+            bd = np.array([np.cos(az) * np.cos(el), np.sin(el), np.sin(az) * np.cos(el)])
+            bl = H * rng.uniform(0.3, 0.55)
+            m = 3
+            for j in range(m):
+                bd = bd + rng.normal(size=3) * 0.3 + np.array([0, -0.12 if j < m - 1 else 0.3, 0])
+                bd /= np.linalg.norm(bd)
+                q2 = q + bd * bl / m
+                r2 = max(rr * (1.0 - 0.3 * (j + 1)), H * 0.006)
+                segs.append((q, q2, rr, r2))
+                if j == 1 and rng.random() < 0.75:      # side twig with its own blossom pad
+                    sa = az + rng.choice([-1, 1]) * rng.uniform(0.6, 1.1)
+                    sd = np.array([np.cos(sa), rng.uniform(0.0, 0.35), np.sin(sa)])
+                    sd /= np.linalg.norm(sd)
+                    st = q2 + sd * bl * 0.35
+                    segs.append((q2, st, r2 * 0.7, r2 * 0.35))
+                    pads.append((st, H * rng.uniform(0.11, 0.16)))
+                q, rr = q2, r2
+            pads.append((q, H * rng.uniform(0.15, 0.22)))
+        return segs, pads
+
+    def _skeletons(self, trees):
+        """Branch segments for all trees of a chunk: (n, 11) x0 y0 z0 x1 y1 z1 r0 r1 r g b."""
+        rows, allpads = [], []
+        bark = {0: (0.42, 0.33, 0.27), 1: (0.36, 0.24, 0.27), 2: (0.38, 0.29, 0.24)}
+        for t in trees:
+            x, y, z, H, kind, rot, sd = (float(v) for v in t)
+            segs, pads = self._skeleton(x, y, z, H, int(kind), sd)
+            c = bark.get(int(kind), bark[0])
+            for (a, b, r0, r1) in segs:
+                rows.append([a[0], a[1], a[2], b[0], b[1], b[2], r0, r1, c[0], c[1], c[2]])
+            allpads.append(pads)
+        arr = np.array(rows, np.float32) if rows else np.zeros((0, 11), np.float32)
+        return arr, allpads
+
+    # --------------------------------------------------------------- foliage
     def _foliage(self, trees, cx, cz, props=None):
-        """Radial stroke foliage for every tree (+ bushes) -> line segments."""
+        """Foliage strokes clustered in flat 'pads' at the branch tips (+ bushes)."""
         rng = np.random.default_rng(self._rs(cx, cz, 1))
         P0, P1, C = [], [], []
         if props is not None and props.shape[0]:
             P0, P1, C = self._bushes(props, rng)
-        if trees.shape[0] == 0 and not P0:
-            return np.zeros((0, 3), np.float32), np.zeros((0, 4), np.uint8)
-        for t in trees:
-            x, y, z, H, pine, rot, sd = (float(v) for v in t)
-            if pine != 1.0:
-                n = 520
-                R = H * 0.30
-                c = np.array([x, y + H * 0.74, z])
-                d = rng.normal(size=(n, 3))
-                d[:, 1] = np.abs(d[:, 1]) * 0.9 - 0.25
+        if trees.shape[0]:
+            _, allpads = self._skeletons(trees)
+        else:
+            allpads = []
+        sak = np.array([[1.0, 0.70, 0.82], [0.98, 0.52, 0.72], [1.0, 0.86, 0.93], [1.0, 0.96, 0.98], [0.92, 0.42, 0.62]])
+        aut = np.array([[0.95, 0.25, 0.18], [1.0, 0.5, 0.15], [0.95, 0.75, 0.25], [0.75, 0.15, 0.2]])
+        for t, pads in zip(trees, allpads):
+            x, y, z, H, kind, rot, sd = (float(v) for v in t)
+            kind = int(kind)
+            for (pc, pr) in pads:
+                m = int(70 + pr * 90)
+                d = rng.normal(size=(m, 3))
                 d /= np.linalg.norm(d, axis=1, keepdims=True)
-                rad = R * (0.35 + 0.65 * np.sqrt(rng.random(n)))
-                start = c + d * rad[:, None] * np.array([1.0, 0.75, 1.0])
-                sv = d + np.array([0, -0.35, 0]) + rng.normal(size=(n, 3)) * 0.35
+                # flat cloud: wide, shallow, slightly domed (bonsai foliage pad)
+                st = pc + np.array([0, pr * 0.15, 0]) + d * pr * np.sqrt(rng.random(m))[:, None] * np.array([1.35, 0.5, 1.35])
+                sv = rng.normal(size=(m, 3)) + np.array([0, 0.3, 0])
                 sv /= np.linalg.norm(sv, axis=1, keepdims=True)
-                ln = 0.35 + 0.45 * rng.random(n)
-                end = start + sv * ln[:, None]
-                light = 0.35 + 0.65 * np.clip(d @ MOON, 0, 1) + 0.15 * (start[:, 1] - c[1]) / R
-                if pine == 2.0:          # autumn maple: red / orange / gold leaves
-                    pal = np.array([[0.95, 0.25, 0.18], [1.0, 0.5, 0.15], [0.95, 0.75, 0.25], [0.75, 0.15, 0.2]])
-                    cc = pal[rng.integers(0, 4, n)] * np.clip(light, 0.15, 1.25)[:, None]
+                ln = (0.09 + 0.12 * rng.random(m)) if kind == 1 else (0.16 + 0.22 * rng.random(m))
+                en = st + sv * ln[:, None]
+                li = np.clip(0.45 + 0.55 * np.clip(d @ MOON, 0, 1) + 0.25 * d[:, 1], 0.25, 1.25)
+                if kind == 1:
+                    cc = sak[rng.integers(0, len(sak), m)]
+                elif kind == 2:
+                    cc = aut[rng.integers(0, len(aut), m)]
                 else:
-                    base = np.array([0.30, 0.72, 0.60])
-                    alt = np.array([0.45, 0.80, 0.42])
-                    mix = (sd % 7) / 7.0
-                    k = (rng.random(n) * 0.5 + mix * 0.5)[:, None]
-                    cc = (base * (1 - k) + alt * k) * np.clip(light, 0.15, 1.25)[:, None]
-                    tipglow = rng.random(n) < 0.06              # moonlit leaf tips
-                    cc[tipglow] = np.array([0.75, 0.95, 0.85])
-                sway = 0.55 + 0.35 * (start[:, 1] - y) / H
-            else:
-                # sakura: blossom clouds at the tips of spreading branches + petals on the ground
-                R = H * 0.42
-                ncl = 7
-                ps, pe, cs, sw = [], [], [], []
-                pal = np.array([[1.0, 0.70, 0.82], [0.98, 0.52, 0.72], [1.0, 0.86, 0.93], [1.0, 0.96, 0.98], [0.92, 0.42, 0.62]])
-                for k in range(ncl):
-                    a = rng.random() * 6.283
-                    rr = R * (0.35 + 0.6 * rng.random())
-                    cc0 = np.array([x + np.cos(a) * rr, y + H * (0.62 + 0.28 * rng.random()), z + np.sin(a) * rr])
-                    cr = 0.55 + 0.55 * rng.random()
-                    m = 120
-                    d = rng.normal(size=(m, 3))
-                    d /= np.linalg.norm(d, axis=1, keepdims=True)
-                    st = cc0 + d * cr * np.sqrt(rng.random(m))[:, None] * np.array([1.0, 0.55, 1.0])
-                    sv = rng.normal(size=(m, 3))
-                    sv /= np.linalg.norm(sv, axis=1, keepdims=True)
-                    en = st + sv * (0.1 + 0.14 * rng.random(m))[:, None]
-                    li = 0.45 + 0.55 * np.clip(d @ MOON, 0, 1)
-                    col = pal[rng.integers(0, len(pal), m)] * np.clip(li, 0.3, 1.2)[:, None]
-                    ps.append(st); pe.append(en); cs.append(col); sw.append(np.full(m, 0.45))
-                # fallen petals around the trunk
-                m = 140
+                    k = rng.random(m)[:, None]
+                    cc = np.array([0.22, 0.66, 0.48]) * (1 - k) + np.array([0.45, 0.82, 0.38]) * k
+                    glow = rng.random(m) < 0.06
+                    cc[glow] = np.array([0.75, 0.95, 0.85])
+                cc = cc * li[:, None]
+                P0.append(st); P1.append(en)
+                C.append(np.concatenate([np.clip(cc, 0, 1), np.full((m, 1), 0.5)], 1))
+            if kind == 1:                       # fallen petals around the trunk
+                m = 120
                 pa = rng.random(m) * 6.283
-                pr = R * 1.3 * np.sqrt(rng.random(m))
-                st = np.stack([x + np.cos(pa) * pr, np.full(m, y + 0.18), z + np.sin(pa) * pr], 1)
-                en = st + np.stack([rng.normal(size=m) * 0.08, np.full(m, 0.02), rng.normal(size=m) * 0.08], 1)
-                ps.append(st); pe.append(en); cs.append(pal[rng.integers(0, 4, m)] * 0.8); sw.append(np.zeros(m))
-                start = np.concatenate(ps)
-                end = np.concatenate(pe)
-                cc = np.concatenate(cs)
-                sway = np.concatenate(sw)
-            P0.append(start)
-            P1.append(end)
-            C.append(np.concatenate([np.clip(cc, 0, 1), sway[:, None]], 1))
+                pr2 = H * 0.7 * np.sqrt(rng.random(m))
+                st = np.stack([x + np.cos(pa) * pr2, np.full(m, y + 0.17), z + np.sin(pa) * pr2], 1)
+                en = st + np.stack([rng.normal(size=m) * 0.07, np.full(m, 0.02), rng.normal(size=m) * 0.07], 1)
+                P0.append(st); P1.append(en)
+                C.append(np.concatenate([sak[rng.integers(0, 4, m)] * 0.8, np.zeros((m, 1))], 1))
+        if not P0:
+            return np.zeros((0, 3), np.float32), np.zeros((0, 4), np.uint8)
         P0 = np.concatenate(P0)
         P1 = np.concatenate(P1)
         C = np.concatenate(C)

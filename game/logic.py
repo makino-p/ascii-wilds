@@ -44,6 +44,15 @@ class Game:
         self.vy = 0.0
         self.land_t = 9.0         # time since the last landing (soft landing window)
         self.no_trees = False
+        # dragon: wanders high in the sky; 'X' makes it hunt the hero
+        self.rng = np.random.default_rng(self.world.seed + 99)
+        self.dragon = {"p": np.array([self.x + 80.0, 95.0, self.z - 60.0]), "v": np.array([10.0, 0.0, 0.0]),
+                       "mode": 0, "target": None, "fire": 2.5, "orbit": 0.0, "t": 0.0}
+        self.balls = []           # light orbs: dict(id, p, v, life)
+        self.ball_id = 0
+        self.hp = 100.0
+        self.hurt_t = 9.0
+        self.down_t = -1.0
         self.tree_cols = {}
         self.walk = 0.0
         self.cues = []
@@ -83,7 +92,7 @@ class Game:
             c = w.chunk_base(cx, cz, PX, PZ)
             self._register(cx, cz, c)
             yield
-            c["leaf_pos"], c["leaf_col"] = w._foliage(c["trees"], cx, cz)
+            c["leaf_pos"], c["leaf_col"] = w._foliage(c["trees"], cx, cz, c["props"])
             c["kind"] = "base"
             self.ready.append(c)
         else:
@@ -164,7 +173,11 @@ class Game:
                 self.weapon = int(e[7:]) % 4
             elif e.startswith("notrees:"):
                 self.no_trees = e[8:] == "1"
-            elif e == "attack":
+            elif e == "dragon":
+                self.dragon["mode"] = 1 - self.dragon["mode"]
+                self.dragon["fire"] = 2.0
+                self.cues.append("roar")
+            elif e == "attack" and self.down_t < 0:
                 if self.attack_t < 0:
                     self._attack()
                 else:
@@ -184,6 +197,8 @@ class Game:
                 a, b = e[3:].split(":")
                 self.x, self.z = float(a), float(b)
 
+        if self.down_t >= 0:
+            mx = mz = 0.0
         m = math.hypot(mx, mz)
         if m > 1.0:
             mx, mz, m = mx / m, mz / m, 1.0
@@ -267,13 +282,110 @@ class Game:
                 if self.queued:
                     self.queued = False
                     self._attack()
+        self._update_dragon(dt, wreach, h["attack"] * wdur)
         cues = ",".join(self.cues)
         self.cues = []
+        d = self.dragon
+        balls = []
+        for b in self.balls:
+            balls += [b["id"], float(b["p"][0]), float(b["p"][1]), float(b["p"][2])]
         return [self.x, self.y, self.z, self.yaw, sp, self.attack_t, self.attack_dir,
                 1.0 if self.dash_t >= 0 else 0.0, max(0.0, -ground), float(self.hero),
                 self.walk, h["attack"] * wdur, wreach, float(self.weapon),
                 self.y - floor_y, 1.0 if self.air else 0.0, self.land_t, 1.0 if sprint else 0.0,
-                self.vy, h["speed"]], cues
+                self.vy, h["speed"],
+                float(d["p"][0]), float(d["p"][1]), float(d["p"][2]), float(d["v"][0]), float(d["v"][1]), float(d["v"][2]),
+                float(d["mode"]), self.hp, self.hurt_t, 1.0 if self.down_t >= 0 else 0.0], cues, balls
+
+    # ---------------------------------------------------------------- dragon
+    def _update_dragon(self, dt, reach, adur):
+        d = self.dragon
+        d["t"] += dt
+        hc = np.array([self.x, self.y + 1.0, self.z])
+        if d["mode"] == 0:
+            # lazy random flight far above the land
+            if d["target"] is None or np.linalg.norm(d["target"] - d["p"]) < 20 or d["t"] > 14:
+                a = self.rng.uniform(0, 6.283)
+                r = self.rng.uniform(50, 140)
+                d["target"] = np.array([self.x + np.cos(a) * r, self.y + self.rng.uniform(70, 110), self.z + np.sin(a) * r])
+                d["t"] = 0.0
+            want = d["target"] - d["p"]
+            want = want / (np.linalg.norm(want) + 1e-6) * 15.0
+            want[1] += math.sin(d["t"] * 0.8) * 3.0
+            k = min(1.0, dt * 0.7)
+        else:
+            # hunt: circle low over the hero and breathe light orbs
+            d["orbit"] += dt * 0.5
+            tgt = hc + np.array([math.cos(d["orbit"]) * 13.0, 8.5 + math.sin(d["orbit"] * 1.7) * 2.0, math.sin(d["orbit"]) * 13.0])
+            want = (tgt - d["p"]) * 1.4
+            sp = np.linalg.norm(want)
+            if sp > 22.0:
+                want *= 22.0 / sp
+            k = min(1.0, dt * 1.6)
+            d["fire"] -= dt
+            dist = np.linalg.norm(hc - d["p"])
+            if d["fire"] <= 0 and dist < 35 and self.down_t < 0:
+                self._breathe(hc)
+                d["fire"] = self.rng.uniform(1.8, 3.0)
+        d["v"] = d["v"] + (want - d["v"]) * k
+        d["p"] = d["p"] + d["v"] * dt
+        # orbs
+        keep = []
+        hero_v = np.array([self.vx, 0.0, self.vz])
+        fwd = np.array([math.sin(self.yaw), 0.0, math.cos(self.yaw)])
+        striking = self.attack_t >= 0.04 and self.attack_t <= adur * 0.85
+        for b in self.balls:
+            b["life"] -= dt
+            b["p"] = b["p"] + b["v"] * dt
+            g = self.height(float(b["p"][0]), float(b["p"][2]))
+            to = b["p"] - hc
+            dist = float(np.linalg.norm(to))
+            if striking and dist < reach + 0.7:
+                flat = to.copy(); flat[1] = 0.0
+                fl = float(np.linalg.norm(flat))
+                if fl < 0.4 or float(flat @ fwd) / fl > -0.1:
+                    self.cues.append("parry:%.2f:%.2f:%.2f" % tuple(b["p"]))
+                    continue
+            if dist < 0.9 and self.down_t < 0:
+                self.hp -= 20.0
+                self.hurt_t = 0.0
+                self.vx += float(b["v"][0]) * 0.45
+                self.vz += float(b["v"][2]) * 0.45
+                self.cues.append("hurt:%.2f:%.2f:%.2f" % tuple(b["p"]))
+                if self.hp <= 0:
+                    self.hp = 0.0
+                    self.down_t = 0.0
+                    self.cues.append("down")
+                continue
+            if b["p"][1] < max(g, 0.0) + 0.15 or b["life"] <= 0:
+                self.cues.append("boom:%.2f:%.2f:%.2f" % tuple(b["p"]))
+                continue
+            keep.append(b)
+        self.balls = keep
+        del hero_v
+        # wounds heal slowly; after being knocked down the hero gets back up
+        self.hurt_t += dt
+        if self.down_t >= 0:
+            self.down_t += dt
+            if self.down_t > 3.0:
+                self.down_t = -1.0
+                self.hp = 100.0
+                d["mode"] = 0
+                self.cues.append("revive")
+        elif self.hurt_t > 4.0 and self.hp < 100:
+            self.hp = min(100.0, self.hp + 4.0 * dt)
+
+    def _breathe(self, hc):
+        d = self.dragon
+        head = d["p"] + d["v"] / (np.linalg.norm(d["v"]) + 1e-6) * 1.8
+        # aim where the hero will be (simple lead)
+        speed = 11.0
+        lead = hc + np.array([self.vx, 0.0, self.vz]) * (np.linalg.norm(hc - head) / speed) * 0.7
+        v = lead - head
+        v = v / (np.linalg.norm(v) + 1e-6) * speed
+        self.ball_id += 1
+        self.balls.append({"id": self.ball_id, "p": head, "v": v, "life": 6.0})
+        self.cues.append("fire:%.2f:%.2f:%.2f" % tuple(head))
 
     def _attack(self):
         self.attack_t = 0.0

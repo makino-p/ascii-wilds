@@ -580,6 +580,19 @@ export function animate(R, s, time) {
     R.lKnee.rotation.x += 1.0 * k; R.rKnee.rotation.x += 0.85 * k;
     R.torso.rotation.x += 0.3 * k;
   }
+  // hit by a light orb: stagger backwards for a moment
+  if (s.hurtT !== undefined && s.hurtT < 0.45) {
+    const k = Math.sin(Math.min(1, s.hurtT / 0.45) * Math.PI);
+    R.torso.rotation.x -= 0.45 * k;
+    R.head.rotation.x -= 0.3 * k;
+    R.lSh.rotation.x -= 0.9 * k; R.lSh.rotation.z += 0.5 * k;
+    R.rSh.rotation.z -= 0.4 * k;
+    R.lKnee.rotation.x += 0.35 * k; R.rKnee.rotation.x += 0.25 * k;
+  }
+  if (s.down) {
+    R.lHip.rotation.x = -0.3; R.rHip.rotation.x = -0.6; R.lKnee.rotation.x = 0.6; R.rKnee.rotation.x = 0.9;
+    R.lSh.rotation.set(-0.3, 0, 1.1); R.rSh.rotation.set(-0.2, 0, -1.0);
+  }
   if (s.dash) {
     R.torso.rotation.x = 0.45;
     R.lHip.rotation.x = -0.8; R.rHip.rotation.x = 0.7;
