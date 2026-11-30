@@ -59,6 +59,36 @@ function packChunk(c) {
   return [out, tr];
 }
 
+function collect() {
+  const ready = game.take_ready();
+  const chunks = [], transfer = [];
+  for (let i = 0; i < ready.length; i++) {
+    const [o, tr] = packChunk(ready.get(i));
+    chunks.push(o); transfer.push(...tr);
+  }
+  ready.destroy();
+  return [chunks, transfer];
+}
+
+// keep generating the world between step messages, so streaming speed does
+// not depend on the render frame rate (slow GPUs would otherwise starve it)
+let pumping = false;
+function schedulePump() {
+  if (pumping) return;
+  pumping = true;
+  setTimeout(pump, 0);
+}
+function pump() {
+  pumping = false;
+  if (!game) return;
+  const t0 = performance.now();
+  let left = 0;
+  do { left = workFn(1); } while (left > 0 && performance.now() - t0 < 10);
+  const [chunks, transfer] = collect();
+  if (chunks.length) postMessage({ type: 'chunks', chunks, pending: left }, transfer);
+  if (left > 0) schedulePump();
+}
+
 onmessage = async (ev) => {
   const m = ev.data;
   try {
@@ -66,6 +96,7 @@ onmessage = async (ev) => {
     if (!game) return;
     if (m.type === 'request') {
       for (const [cx, cz, kind] of m.list) game.request(cx, cz, kind);
+      schedulePump();
       return;
     }
     if (m.type === 'drop') { for (const [cx, cz] of m.list) game.drop(cx, cz); return; }
@@ -74,17 +105,11 @@ onmessage = async (ev) => {
       const st = r.get(0).toJs();
       const cues = r.get(1);
       r.destroy();
-      // spend a little time on world generation (sliced generators)
       const t0 = performance.now();
       let left = 0;
-      do { left = workFn(1); } while (left > 0 && performance.now() - t0 < 6);
-      const ready = game.take_ready();
-      const chunks = [], transfer = [];
-      for (let i = 0; i < ready.length; i++) {
-        const [o, tr] = packChunk(ready.get(i));
-        chunks.push(o); transfer.push(...tr);
-      }
-      ready.destroy();
+      do { left = workFn(1); } while (left > 0 && performance.now() - t0 < 4);
+      const [chunks, transfer] = collect();
+      schedulePump();
       postMessage({ type: 'state', id: m.id, state: st, cues, chunks, pending: left }, transfer);
       return;
     }

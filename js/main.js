@@ -204,7 +204,7 @@ const grassMat = strokeMaterial(1.0, 1.0);
 const leafMat = strokeMaterial(0.22, 0.0);
 
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5446, roughness: 0.95 });
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x9a7d68, roughness: 0.95, emissive: 0x1a120c });
 const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true });
 
 const waterMat = new THREE.ShaderMaterial({
@@ -383,7 +383,7 @@ const pineTrunk = (() => {
   for (let i = 0; i < 3; i++) parts.push(new THREE.ConeGeometry(0.035, 0.12, 5).rotateZ(1.2).rotateY(i * 2.1).translate(0, 0.02, 0).toNonIndexed());
   return mergeGeometries(parts);
 })();
-const sakuraBark = new THREE.MeshStandardMaterial({ color: 0x4e3238, roughness: 0.95 });
+const sakuraBark = new THREE.MeshStandardMaterial({ color: 0x8c6470, roughness: 0.95, emissive: 0x1c1014 });
 const rockGeos = [0, 1, 2, 3].map((v) => {
   const g = new THREE.IcosahedronGeometry(1, v % 2);
   const p = g.attributes.position;
@@ -819,6 +819,9 @@ worker.onmessage = (ev) => {
     handleCues(m.cues);
     if (gameMode === 'loading' && m.pending === 0 && [...chunks.values()].filter((e) => e.base).length >= 9) startMenu();
     else if (gameMode === 'loading') setStatus('генерация мира… ' + chunks.size + ' участков', 0.8 + 0.2 * Math.min(1, [...chunks.values()].filter((e) => e.base).length / 40));
+  } else if (m.type === 'chunks') {
+    for (const c of m.chunks) onChunk(c);
+    if (gameMode === 'loading' && [...chunks.values()].filter((e) => e.base).length >= 9) startMenu();
   } else if (m.type === 'minimap') drawMap(m.img, m.size);
 };
 worker.postMessage({ type: 'init', seed: Number(new URLSearchParams(location.search).get('seed')) || 1337, version: VERSION });
