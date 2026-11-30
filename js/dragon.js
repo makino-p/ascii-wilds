@@ -22,10 +22,10 @@ function strokeMat(color) {
 export class Dragon {
   constructor(scene) {
     this.scene = scene;
-    const skin = std(0xd9e6f4, 0x2a3c55, 0.6);
-    const belly = std(0xf1ead8, 0x302a20, 0.4);
+    const skin = std(0xeef5ff, 0x4a6a92, 0.9);
+    const belly = std(0xfff6e6, 0x5a5040, 0.7);
     const ivory = std(0xf3e6c4, 0x3a3020, 0.5);
-    const fin = std(0xa9c8ea, 0x2a4a70, 0.8, { side: THREE.DoubleSide });
+    const fin = std(0xbfe0ff, 0x4a7ab0, 1.0, { side: THREE.DoubleSide });
     this.root = new THREE.Group();
     scene.add(this.root);
     // ---------------------------------------------------------------- body
@@ -40,10 +40,10 @@ export class Dragon {
       const r = 0.62 * (t < 0.12 ? 0.8 + t * 1.7 : 1.0 - Math.pow((t - 0.12) / 0.88, 1.3) * 0.82);
       g.userData.r = r;
       const m = new THREE.Mesh(body, skin);
-      m.scale.set(r, r * 0.92, SPACING * 0.9);
+      m.scale.set(r, r * 0.92, Math.max(r * 1.15, SPACING * 1.35));      // overlapping -> one smooth body
       g.add(m);
       const b = new THREE.Mesh(bellyG, belly);
-      b.scale.set(r * 0.98, r * 0.92, SPACING * 0.85);
+      b.scale.set(r * 0.98, r * 0.92, Math.max(r * 1.1, SPACING * 1.3));
       g.add(b);
       if (i % 2 === 0) {                              // scale ridges around the body
         const sc = new THREE.Mesh(scaleG, skin);
@@ -169,6 +169,7 @@ export class Dragon {
     }
     const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.Float32BufferAttribute(mpts, 3));
     head.add(new THREE.LineSegments(mg, strokeMat(0xb9dcff)));
+    head.scale.setScalar(1.35);
     this.root.add(head);
 
     this.path = [];          // recent head positions (newest first)
