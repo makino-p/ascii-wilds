@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05090a">
+<title>ASCII Wilds</title>
+<meta name="description" content="Открытый мир из ASCII-символов: самурай или рыцарь, леса, горы и реки. Движок на Python (Pyodide + numpy) и WebGL.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet">
+<style>
+  :root { --bg: #05090a; --fg: #bfe3d4; --dim: #5d7c72; --accent: #e8484f; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; image-rendering: pixelated; }
+  #loader { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 18px; background: var(--bg); z-index: 10; padding: 16px; text-align: center; }
+  #loader pre { margin: 0; color: #7fd1b0; font-size: clamp(6px, 1.6vw, 13px); line-height: 1.15;
+    text-shadow: 0 0 8px rgba(120, 220, 180, .55); }
+  #status { color: var(--dim); font-size: 13px; letter-spacing: .08em; }
+  #bar { width: min(320px, 80vw); height: 2px; background: #10201b; }
+  #bar i { display: block; height: 100%; width: 0; background: #7fd1b0; box-shadow: 0 0 8px #7fd1b0; transition: width .3s; }
+  #err { color: #ff8a80; font-size: 13px; max-width: 640px; white-space: pre-wrap; }
+  #fps { position: fixed; right: 8px; top: 4px; font-size: 11px; color: #4e6a60; z-index: 5; pointer-events: none; }
+  body.touch #fps { top: auto; bottom: 4px; left: 8px; right: auto; }
+  /* touch controls */
+  #touch { position: fixed; inset: 0; z-index: 4; display: none; pointer-events: none; }
+  body.touch #touch.on { display: block; }
+  .btn { position: absolute; pointer-events: auto; border-radius: 50%; display: flex; align-items: center;
+    justify-content: center; color: #e9fff6; background: rgba(10, 30, 26, .45); border: 1px solid rgba(140, 220, 190, .35);
+    font: 700 15px "JetBrains Mono", monospace; backdrop-filter: blur(2px); }
+  .btn:active, .btn.down { background: rgba(120, 220, 180, .28); }
+  #bAtk { width: 84px; height: 84px; right: calc(22px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); font-size: 26px; }
+  #bDash { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
+  .sm { width: 40px; height: 40px; font-size: 13px; top: calc(26px + env(safe-area-inset-top)); }
+  #bT { right: 12px; } #bM { right: 58px; } #bE { right: 104px; } #bH { right: 150px; }
+  #stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%;
+    border: 1px solid rgba(140, 220, 190, .35); display: none; }
+  #stick i { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+    border-radius: 50%; background: rgba(140, 220, 190, .35); }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="fps"></div>
+<div id="touch">
+  <div id="stick"><i></i></div>
+  <div class="btn" id="bAtk">⚔</div>
+  <div class="btn" id="bDash">»</div>
+  <div class="btn sm" id="bT">☾</div>
+  <div class="btn sm" id="bM">M</div>
+  <div class="btn sm" id="bE">≡</div>
+  <div class="btn sm" id="bH">?</div>
+</div>
+<div id="loader">
+<pre>    ___   _____ ______________   _       ________    ____  _____
+   /   | / ___// ____/  _/  _/  | |     / /  _/ /   / __ \/ ___/
+  / /| | \__ \/ /    / / / /    | | /| / // // /   / / / /\__ \
+ / ___ |___/ / /____/ /_/ /     | |/ |/ // // /___/ /_/ /___/ /
+/_/  |_/____/\____/___/___/     |__/|__/___/_____/_____//____/</pre>
+  <div id="status">загрузка…</div>
+  <div id="bar"><i></i></div>
+  <div id="err"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
