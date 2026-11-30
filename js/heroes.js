@@ -499,18 +499,20 @@ const ease = (t) => t * t * (3 - 2 * t);
 
 export function animate(R, s, time) {
   // s: { speed, walk, attackT, attackDur, attackDir, dash, depth }
-  const moving = Math.min(1, s.speed / 3.5);
+  const moving = Math.min(1, s.speed / 2.4);
+  const run = Math.max(0, Math.min(1, (s.speed - 3.2) / 2.2));      // sprinting (Shift)
   const ph = s.walk * Math.PI;
   const sw = Math.sin(ph) * moving;
   const breath = Math.sin(time * 2.2) * 0.012 * (1 - moving);
   R.hips.position.y = 0.95 + Math.abs(Math.cos(ph)) * 0.05 * moving - 0.03 * moving + breath;
   R.hips.rotation.set(0, sw * 0.12, 0);
-  R.torso.rotation.set(0.06 * moving, -sw * 0.18, 0);
+  R.torso.rotation.set(0.06 * moving + 0.22 * run, -sw * (0.18 + 0.1 * run), 0);
   R.chest.scale.setScalar(1 + breath * 0.8);
-  R.lHip.rotation.set(-sw * 0.7, 0, 0.03);
-  R.rHip.rotation.set(sw * 0.7, 0, -0.03);
-  R.lKnee.rotation.x = Math.max(0, Math.sin(ph - 1.2)) * 0.9 * moving + 0.05;
-  R.rKnee.rotation.x = Math.max(0, Math.sin(ph + Math.PI - 1.2)) * 0.9 * moving + 0.05;
+  const legA = 0.55 + 0.35 * run;
+  R.lHip.rotation.set(-sw * legA, 0, 0.03);
+  R.rHip.rotation.set(sw * legA, 0, -0.03);
+  R.lKnee.rotation.x = Math.max(0, Math.sin(ph - 1.2)) * (0.75 + 0.6 * run) * moving + 0.05;
+  R.rKnee.rotation.x = Math.max(0, Math.sin(ph + Math.PI - 1.2)) * (0.75 + 0.6 * run) * moving + 0.05;
   R.head.rotation.set(-0.05, -R.torso.rotation.y * 0.5, 0);
   // default arm poses
   R.lSh.rotation.set(sw * 0.55, 0, 0.12);
@@ -557,6 +559,26 @@ export function animate(R, s, time) {
     R.hips.rotation.y += R.torso.rotation.y * 0.3;
     R.lHip.rotation.x = -0.35 * (1 - rec); R.rHip.rotation.x = 0.3 * (1 - rec);
     R.lKnee.rotation.x = 0.35; R.rKnee.rotation.x = 0.25;
+  }
+  // jump: tuck the legs on the way up, reach down before touching the ground
+  if (s.air) {
+    const up = Math.max(-1, Math.min(1, (s.vy || 0) / 4));
+    const tuck = 0.5 + 0.5 * up;
+    R.lHip.rotation.x = -0.9 * tuck - 0.2; R.rHip.rotation.x = -0.35 * tuck + 0.15;
+    R.lKnee.rotation.x = 1.3 * tuck + 0.2; R.rKnee.rotation.x = 0.9 * tuck + 0.3;
+    R.torso.rotation.x = 0.15 * tuck;
+    if (s.attackT < 0) {
+      R.lSh.rotation.x = -0.6 - 0.5 * tuck; R.lSh.rotation.z = 0.5;
+      if (!twoHand) { R.rSh.rotation.x = -0.4 - 0.4 * tuck; R.rSh.rotation.z = -0.5; }
+    }
+  }
+  // soft landing: knees absorb the impact, then straighten out
+  if (!s.air && s.landT !== undefined && s.landT < 0.35) {
+    const k = Math.sin(Math.min(1, s.landT / 0.35) * Math.PI) * Math.min(1, (s.landV || 4) / 6);
+    R.hips.position.y -= 0.16 * k;
+    R.lHip.rotation.x -= 0.55 * k; R.rHip.rotation.x -= 0.4 * k;
+    R.lKnee.rotation.x += 1.0 * k; R.rKnee.rotation.x += 0.85 * k;
+    R.torso.rotation.x += 0.3 * k;
   }
   if (s.dash) {
     R.torso.rotation.x = 0.45;

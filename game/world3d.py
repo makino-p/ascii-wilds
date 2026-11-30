@@ -34,7 +34,9 @@ class World:
         cont = fbm(x / 430.0, z / 430.0, s, 4)
         mm = smoothstep(0.50, 0.68, fbm(x / 330.0 + 31.7, z / 330.0 - 12.1, s + 1, 3))
         rid = 1.0 - np.abs(2.0 * fbm(x / 115.0, z / 115.0, s + 2, 5) - 1.0)
-        h = 2.6 + (cont - 0.5) * 20.0 + mm * (5.0 + 52.0 * rid * rid) \
+        # small-scale crags only where the mountain mask is on, so meadows stay smooth
+        crag = 1.0 - np.abs(2.0 * fbm(x / 16.0, z / 16.0, s + 11, 3) - 1.0)
+        h = 2.6 + (cont - 0.5) * 20.0 + mm * (5.0 + 52.0 * rid * rid + 5.5 * crag * crag * smoothstep(0.2, 0.6, mm)) \
             + (fbm(x / 24.0, z / 24.0, s + 9, 3) - 0.5) * 2.4
         # meandering rivers carved into the land
         wx = x + 130.0 * (fbm(x / 210.0, z / 210.0, s + 3, 2) - 0.5)
@@ -96,9 +98,17 @@ class World:
         under = (H < -0.25)[..., None]
         col = np.where(under, np.array([0.03, 0.04, 0.05], np.float32), col)
         rockness = np.clip(smoothstep(0.55, 0.95, slope) + smoothstep(13.0, 17.0, H), 0, 1)[..., None]
-        rockc = np.array([0.36, 0.35, 0.39], np.float32) * (0.7 + 0.5 * r[..., None])
+        # rock strata: bands of slate, warm sandstone and blue-grey that follow height
+        band = np.sin(H * 1.1 + fbm(X / 45.0, Z / 45.0, self.seed + 42, 2) * 9.0)
+        slate = np.array([0.26, 0.28, 0.34], np.float32)
+        sandst = np.array([0.46, 0.37, 0.28], np.float32)
+        bluegr = np.array([0.40, 0.44, 0.52], np.float32)
+        kb = ((band + 1) * 0.5)[..., None]
+        rockc = np.where(kb > 0.62, sandst, np.where(kb < 0.3, slate, bluegr)).astype(np.float32)
+        rockc = rockc * (0.65 + 0.55 * r[..., None])
         col = col * (1 - rockness) + rockc * rockness
-        snow = smoothstep(28.0, 33.0, H + r * 3.0)[..., None] * (1 - smoothstep(0.9, 1.3, slope))[..., None]
+        snow = smoothstep(26.0, 33.0, H + r * 3.0)[..., None] * (1 - smoothstep(0.75, 1.3, slope))[..., None]
+        snow = np.maximum(snow, smoothstep(20.0, 26.0, H)[..., None] * (1 - smoothstep(0.25, 0.45, slope))[..., None] * 0.7)
         col = col * (1 - snow) + np.array([0.85, 0.88, 0.95], np.float32) * snow
         return {
             "cx": cx, "cz": cz, "x0": x0, "z0": z0,
@@ -159,10 +169,10 @@ class World:
         if not ok.any():
             return np.zeros((0, 7), np.float32)
         cx, cz, h, hs, hv = cx[ok], cz[ok], h[ok], hs[ok], hv[ok]
-        pine = ((h > 7.0) | (hv < 0.45)).astype(np.float32)
+        pine = ((hv < 0.4) & (h < 9.0)).astype(np.float32)          # 1 = sakura
         autumn = (fbm(cx / 160.0 - 20.0, cz / 160.0 + 7.0, self.seed + 21, 2) > 0.56) & (pine < 0.5)
         pine = np.where(autumn, 2.0, pine).astype(np.float32)
-        height = 5.5 + 6.0 * hs + pine * 2.0
+        height = np.where(pine == 1.0, 4.2 + 2.6 * hs, 5.5 + 6.0 * hs)
         rot = hv * 6.283
         # x, y, z, height, type(0 broad / 1 pine), rot, seed
         return np.stack([cx, h - 0.15, cz, height, pine, rot, hs * 1000.0], 1).astype(np.float32)
@@ -268,26 +278,33 @@ class World:
                     cc[tipglow] = np.array([0.75, 0.95, 0.85])
                 sway = 0.55 + 0.35 * (start[:, 1] - y) / H
             else:
-                tiers = 8
+                # sakura: blossom clouds at the tips of spreading branches + petals on the ground
+                R = H * 0.42
+                ncl = 7
                 ps, pe, cs, sw = [], [], [], []
-                for k in range(tiers):
-                    fy = k / (tiers - 1)
-                    yk = y + H * (0.22 + 0.76 * fy)
-                    rk = H * 0.27 * (1 - fy) ** 0.85 + 0.25
-                    m = int(80 * (1 - 0.55 * fy)) + 12
-                    th = rng.random(m) * 6.283
-                    rr = rk * (0.55 + 0.45 * rng.random(m))
-                    s0 = np.stack([x + np.cos(th) * 0.15, np.full(m, yk) + rng.random(m) * 0.3, z + np.sin(th) * 0.15], 1)
-                    mid = s0 + np.stack([np.cos(th) * rr * 0.55, -rr * 0.12 + 0.05, np.sin(th) * rr * 0.55], 1)
-                    e = s0 + np.stack([np.cos(th) * rr, -rr * 0.45, np.sin(th) * rr], 1)
-                    # two segments per branch -> drooping curve
-                    ps += [s0, mid]
-                    pe += [mid, e]
-                    dirs = np.stack([np.cos(th), np.full(m, 0.3), np.sin(th)], 1)
-                    li = 0.35 + 0.6 * np.clip(dirs @ MOON, 0, 1) + 0.25 * fy
-                    cc = np.array([0.18, 0.52, 0.46])[None, :] * np.clip(li, 0.2, 1.2)[:, None]
-                    cs += [cc * 0.8, cc]
-                    sw += [np.full(m, 0.3 + 0.6 * fy), np.full(m, 0.35 + 0.6 * fy)]
+                pal = np.array([[1.0, 0.70, 0.82], [0.98, 0.52, 0.72], [1.0, 0.86, 0.93], [1.0, 0.96, 0.98], [0.92, 0.42, 0.62]])
+                for k in range(ncl):
+                    a = rng.random() * 6.283
+                    rr = R * (0.35 + 0.6 * rng.random())
+                    cc0 = np.array([x + np.cos(a) * rr, y + H * (0.62 + 0.28 * rng.random()), z + np.sin(a) * rr])
+                    cr = 0.55 + 0.55 * rng.random()
+                    m = 120
+                    d = rng.normal(size=(m, 3))
+                    d /= np.linalg.norm(d, axis=1, keepdims=True)
+                    st = cc0 + d * cr * np.sqrt(rng.random(m))[:, None] * np.array([1.0, 0.55, 1.0])
+                    sv = rng.normal(size=(m, 3))
+                    sv /= np.linalg.norm(sv, axis=1, keepdims=True)
+                    en = st + sv * (0.1 + 0.14 * rng.random(m))[:, None]
+                    li = 0.45 + 0.55 * np.clip(d @ MOON, 0, 1)
+                    col = pal[rng.integers(0, len(pal), m)] * np.clip(li, 0.3, 1.2)[:, None]
+                    ps.append(st); pe.append(en); cs.append(col); sw.append(np.full(m, 0.45))
+                # fallen petals around the trunk
+                m = 140
+                pa = rng.random(m) * 6.283
+                pr = R * 1.3 * np.sqrt(rng.random(m))
+                st = np.stack([x + np.cos(pa) * pr, np.full(m, y + 0.18), z + np.sin(pa) * pr], 1)
+                en = st + np.stack([rng.normal(size=m) * 0.08, np.full(m, 0.02), rng.normal(size=m) * 0.08], 1)
+                ps.append(st); pe.append(en); cs.append(pal[rng.integers(0, 4, m)] * 0.8); sw.append(np.zeros(m))
                 start = np.concatenate(ps)
                 end = np.concatenate(pe)
                 cc = np.concatenate(cs)
@@ -343,17 +360,17 @@ class World:
         tilt = 0.10 + 0.45 * rng.random(m)
         tip = np.stack([x + np.cos(th) * tilt * bh, h + bh, z + np.sin(th) * tilt * bh], 1)
         base = np.stack([x, h - 0.02, z], 1)
-        c1 = np.array([0.08, 0.42, 0.34])      # deep teal
-        c2 = np.array([0.28, 0.72, 0.44])      # fresh green
-        c3 = np.array([0.55, 0.66, 0.28])      # dry yellow-green
-        c4 = np.array([0.20, 0.55, 0.62])      # blue-green
+        c1 = np.array([0.03, 0.40, 0.26])      # deep emerald
+        c2 = np.array([0.30, 0.92, 0.42])      # vivid spring green
+        c3 = np.array([0.82, 0.74, 0.24])      # golden dry grass
+        c4 = np.array([0.08, 0.66, 0.74])      # cyan-teal
         k = np.clip(meadow * 1.4 - 0.2 + (r - 0.5) * 0.6, 0, 1)[:, None]
         cc = c1 * (1 - k) + c2 * k
         hue = fbm(x / 30.0, z / 30.0, self.seed + 30, 2)[:, None]
         cc = cc * (1 - smoothstep(0.55, 0.7, hue)) + c4 * smoothstep(0.55, 0.7, hue)
         dry = (rng.random(m) < 0.07 + 0.2 * smoothstep(0.6, 0.75, 1 - meadow))[:, None]
         cc = np.where(dry, c3, cc)
-        cc *= (0.55 + 0.65 * rng.random(m))[:, None]
+        cc *= (0.35 + 0.95 * rng.random(m) ** 0.8)[:, None]      # wider light/dark range = more contrast
         bright = rng.random(m) < 0.04                 # a few moonlit blades catch the light
         cc[bright] = cc[bright] * 1.6 + 0.12
         # fake tree shadows on the grass
@@ -375,6 +392,37 @@ class World:
             tip[fl, 1] = h[fl] + 0.18
             tip[fl, 0] = x[fl]
             tip[fl, 2] = z[fl]
+        # scree / rock hatching on steep or high ground: short strokes running downhill
+        ns = int(S * S * density * 0.35)
+        us = rng.random(ns) * S
+        vs = (part + rng.random(ns)) * (S / parts)
+        i3 = np.minimum(us.astype(np.int32), S - 1)
+        j3 = np.minimum(vs.astype(np.int32), S - 1)
+        gx = H[j3, i3 + 1] - H[j3, i3]
+        gz = H[j3 + 1, i3] - H[j3, i3]
+        gm = np.hypot(gx, gz)
+        hs3 = H[j3, i3] + (H[j3, i3 + 1] - H[j3, i3]) * (us - i3)
+        rocky = ((gm > 0.6) | (hs3 > 14.0)) & (hs3 > 1.0) & (rng.random(ns) < 0.55)
+        if rocky.any():
+            sx, sz, sy = x0 + us[rocky], z0 + vs[rocky], hs3[rocky] + 0.03
+            ux, uz = -gx[rocky] / (gm[rocky] + 1e-4), -gz[rocky] / (gm[rocky] + 1e-4)
+            L = 0.3 + 0.6 * rng.random(sx.size)
+            ex, ez = sx + ux * L, sz + uz * L
+            ey = sy - gm[rocky] * L + 0.03
+            scree_start = base.shape[0]
+            sb = np.stack([sx, sy, sz], 1)
+            se = np.stack([ex, ey, ez], 1)
+            snowy = sy > 24.0
+            scol = np.where(snowy[:, None], np.array([0.85, 0.9, 1.0]), np.array([0.55, 0.52, 0.5])) * (0.4 + 0.7 * rng.random(sx.size))[:, None]
+            base = np.concatenate([base, sb])
+            tip = np.concatenate([tip, se])
+            cc = np.concatenate([cc, scol])
+            fl = np.concatenate([fl, np.zeros(sx.size, bool)])
+            m = base.shape[0]
+            scree_n = sx.size
+        else:
+            scree_n = 0
+            scree_start = 0
         # reeds / cattails along the water's edge
         u2 = rng.random(int(S * S * density * 0.12)) * S
         v2 = (part + rng.random(u2.size)) * (S / parts)
@@ -402,11 +450,13 @@ class World:
         pos[0::2] = base
         pos[1::2] = tip
         col = np.empty((m * 2, 4), np.float32)
-        col[0::2, :3] = cc * 0.35
+        col[0::2, :3] = cc * 0.22
         col[0::2, 3] = 0.0
         col[1::2, :3] = cc
         col[1::2, 3] = 1.0
         col[1::2][fl, 3] = 0.6
+        if scree_n:                      # scree does not move in the wind
+            col[1::2][scree_start:scree_start + scree_n, 3] = 0.0
         # shuffle blades so a draw-range subset (quality setting) stays uniform
         order = rng.permutation(m)
         pos = pos.reshape(m, 2, 3)[order].reshape(-1, 3)

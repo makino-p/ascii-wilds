@@ -70,7 +70,7 @@ onmessage = async (ev) => {
     }
     if (m.type === 'drop') { for (const [cx, cz] of m.list) game.drop(cx, cz); return; }
     if (m.type === 'step') {
-      const r = stepFn(m.dt, m.mx, m.mz, m.events);
+      const r = stepFn(m.dt, m.mx, m.mz, m.events, m.held || 0);
       const st = r.get(0).toJs();
       const cues = r.get(1);
       r.destroy();

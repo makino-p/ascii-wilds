@@ -86,6 +86,7 @@
     font: 700 15px "JetBrains Mono", monospace; }
   .btn.down { background: rgba(120, 220, 180, .3); }
   #bAtk { width: 84px; height: 84px; right: calc(22px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); font-size: 26px; }
+  #bJump { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(100px + env(safe-area-inset-bottom)); font-size: 22px; }
   #bDash { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
   .sm { width: 40px; height: 40px; font-size: 13px; top: calc(36px + env(safe-area-inset-top)); }
   #bT { right: 12px; } #bM { right: 58px; } #bE { right: 104px; } #bH { right: 150px; } #bV { right: 196px; }
@@ -128,8 +129,8 @@
   <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span></div>
   <div id="fps"></div>
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
-Правая кнопка / Пробел — удар   V — вид: сверху / сверху-сбоку / сбоку
-Shift / K — рывок           колесо — приблизить
+Shift — бег (×2)             Пробел — прыжок, Shift+Пробел — прыжок ×2
+Правая кнопка / J — удар     K — рывок     V — вид камеры   колесо — зум
 1–4 или R — оружие          Z — доспехи рыцаря
 T — день (солнце) / ночь (луна)   N — звук   M — карта
 G — качество   F — экран    Esc — курсор, ещё раз — меню</div>
@@ -142,6 +143,7 @@ G — качество   F — экран    Esc — курсор, ещё раз
   <div id="stick"><i></i></div>
   <div class="btn" id="bAtk">⚔</div>
   <div class="btn" id="bDash">»</div>
+  <div class="btn" id="bJump">⤒</div>
   <div class="btn sm" id="bT">☾</div>
   <div class="btn sm" id="bM">M</div>
   <div class="btn sm" id="bE">≡</div>

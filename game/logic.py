@@ -12,9 +12,10 @@ import numpy as np
 from .world3d import World, CHUNK
 
 HEROES = {
-    0: {"name": "samurai", "speed": 4.7, "dash": 15.0, "attack": 0.34, "reach": 2.6},
-    1: {"name": "knight", "speed": 4.1, "dash": 12.5, "attack": 0.46, "reach": 3.0},
+    0: {"name": "samurai", "speed": 2.9, "dash": 15.0, "attack": 0.34, "reach": 2.6, "jump": 5.2},
+    1: {"name": "knight", "speed": 2.6, "dash": 12.5, "attack": 0.46, "reach": 3.0, "jump": 4.7},
 }
+SPRINT = 2.0          # Shift: run twice as fast / jump twice as high
 # per weapon: attack duration multiplier, reach (m), move speed multiplier
 WEAPONS = {
     0: [(1.0, 2.5, 1.0), (1.3, 3.2, 0.95), (1.25, 3.6, 0.95), (0.8, 2.3, 1.05)],   # katana, nodachi, naginata, dual
@@ -39,6 +40,11 @@ class Game:
         self.dash_t = -1.0
         self.dash_cd = 0.0
         self.dash_dir = (0.0, 1.0)
+        self.air = False          # airborne?
+        self.vy = 0.0
+        self.land_t = 9.0         # time since the last landing (soft landing window)
+        self.no_trees = False
+        self.tree_cols = {}
         self.walk = 0.0
         self.cues = []
         self.jobs = []          # pending chunk generators
@@ -110,6 +116,7 @@ class Game:
 
     def drop(self, cx, cz):
         self.colliders.pop((int(cx), int(cz)), None)
+        self.tree_cols.pop((int(cx), int(cz)), None)
         self.heights.pop((int(cx), int(cz)), None)
 
     def height(self, x, z):
@@ -131,8 +138,8 @@ class Game:
         lan = pr[(pr[:, 3] == 0)] if pr.shape[0] else pr
         if lan.shape[0]:
             cols.append(np.stack([lan[:, 0], lan[:, 2], np.full(lan.shape[0], 0.4, np.float32)], 1))
-        if t.shape[0]:
-            cols.append(np.stack([t[:, 0], t[:, 2], np.full(t.shape[0], 0.55, np.float32)], 1))
+        self.tree_cols[(cx, cz)] = (np.stack([t[:, 0], t[:, 2], np.full(t.shape[0], 0.55, np.float32)], 1)
+                                    if t.shape[0] else np.zeros((0, 3), np.float32))
         if r.shape[0]:
             big = r[:, 3] > 0.55
             if big.any():
@@ -142,8 +149,10 @@ class Game:
         self.heights[(cx, cz)] = c["height"]
 
     # ------------------------------------------------------------------ step
-    def step(self, dt, mx, mz, events):
+    def step(self, dt, mx, mz, events, held=0):
+        """held: bit 1 = sprint (Shift)."""
         dt = min(max(float(dt), 0.0), 0.1)
+        sprint = bool(int(held) & 1)
         h = HEROES[self.hero]
         for e in str(events).split(","):
             if not e:
@@ -153,11 +162,18 @@ class Game:
                 h = HEROES[self.hero]
             elif e.startswith("weapon:"):
                 self.weapon = int(e[7:]) % 4
+            elif e.startswith("notrees:"):
+                self.no_trees = e[8:] == "1"
             elif e == "attack":
                 if self.attack_t < 0:
                     self._attack()
                 else:
                     self.queued = True
+            elif e == "jump" and not self.air and self.land_t > 0.12:
+                self.air = True
+                # Shift+jump: twice the height (v scales with sqrt of height)
+                self.vy = h["jump"] * (math.sqrt(SPRINT) if sprint else 1.0)
+                self.cues.append("jump2" if sprint else "jump")
             elif e == "dash" and self.dash_cd <= 0 and self.attack_t < 0:
                 self.dash_t = 0.0
                 self.dash_cd = 0.6
@@ -172,13 +188,16 @@ class Game:
         if m > 1.0:
             mx, mz, m = mx / m, mz / m, 1.0
         wdur, wreach, wspeed = WEAPONS[self.hero][self.weapon]
-        speed = h["speed"] * wspeed
+        speed = h["speed"] * wspeed * (SPRINT if sprint else 1.0)
         if self.attack_t >= 0:
-            speed *= 0.25
+            speed *= 0.3
         ground = self.height(self.x, self.z)
         depth = max(0.0, -ground)
-        if depth > 0.05:
+        if depth > 0.05 and not self.air:
             speed *= max(0.45, 1.0 - depth * 0.45)
+        self.land_t += dt
+        if self.land_t < 0.22:                     # soft landing: knees absorb the fall
+            speed *= 0.55 + 0.45 * self.land_t / 0.22
         tvx, tvz = mx * speed, mz * speed
         self.dash_cd -= dt
         if self.dash_t >= 0:
@@ -187,30 +206,59 @@ class Game:
                 self.dash_t = -1.0
             else:
                 tvx, tvz = self.dash_dir[0] * h["dash"], self.dash_dir[1] * h["dash"]
-        a = 1.0 - math.exp(-dt * (25.0 if self.dash_t >= 0 else 12.0))
+        # smooth acceleration (less control in the air)
+        rate = 25.0 if self.dash_t >= 0 else (2.5 if self.air else 6.0)
+        a = 1.0 - math.exp(-dt * rate)
         self.vx += (tvx - self.vx) * a
         self.vz += (tvz - self.vz) * a
         nx = self.x + self.vx * dt
         nz = self.z + self.vz * dt
-        # too steep? (cliffs / mountain walls)
+        # too steep? (cliffs / mountain walls) – only matters on the ground
         nh = self.height(nx, nz)
         dist = math.hypot(nx - self.x, nz - self.z)
-        if dist > 1e-6 and (nh - ground) / dist > 1.6:
+        if dist > 1e-6 and (nh - max(ground, self.y if self.air else ground)) / dist > 1.6:
             nx, nz = self.x, self.z
             self.vx *= 0.2
             self.vz *= 0.2
         nx, nz = self._collide(nx, nz)
         self.x, self.z = nx, nz
         ground = self.height(self.x, self.z)
-        self.y = max(ground, -0.95)
+        floor_y = max(ground, -0.95)
+        if self.air:
+            # floaty arc: strong lift, gentle hang at the apex, smooth fall
+            if self.vy > 1.4:
+                g = 12.0
+            elif self.vy > -1.6:
+                g = 5.5
+            else:
+                g = 9.5
+            self.vy = max(self.vy - g * dt, -9.0)
+            self.y += self.vy * dt
+            if self.y <= floor_y:
+                impact = -self.vy
+                self.y = floor_y
+                self.vy = 0.0
+                self.air = False
+                self.land_t = 0.0
+                self.cues.append("land:%.1f" % impact)
+        else:
+            # walking off a ledge -> start falling instead of snapping down
+            if self.y - floor_y > 0.6:
+                self.air = True
+                self.vy = 0.0
+            else:
+                self.y = floor_y
         sp = math.hypot(self.vx, self.vz)
-        if sp > 0.4 and self.attack_t < 0:
+        if sp > 0.3 and self.attack_t < 0:
             target = math.atan2(self.vx, self.vz)
             d = (target - self.yaw + math.pi) % (2 * math.pi) - math.pi
-            self.yaw += d * min(1.0, dt * 14.0)
-        self.walk += dt * sp * 1.25
-        if sp > 1.0 and ground < -0.05 and int(self.walk * 2) != int((self.walk - dt * sp * 1.25) * 2):
-            self.cues.append("splash")
+            self.yaw += d * min(1.0, dt * 8.0)
+        if not self.air:
+            step_len = 0.95 if sp > h["speed"] * 1.4 else 0.75
+            prev = self.walk
+            self.walk += dt * sp / step_len
+            if sp > 0.8 and ground < -0.05 and int(self.walk * 2) != int(prev * 2):
+                self.cues.append("splash")
         # attack timeline
         if self.attack_t >= 0:
             self.attack_t += dt
@@ -223,7 +271,9 @@ class Game:
         self.cues = []
         return [self.x, self.y, self.z, self.yaw, sp, self.attack_t, self.attack_dir,
                 1.0 if self.dash_t >= 0 else 0.0, max(0.0, -ground), float(self.hero),
-                self.walk, h["attack"] * wdur, wreach, float(self.weapon)], cues
+                self.walk, h["attack"] * wdur, wreach, float(self.weapon),
+                self.y - floor_y, 1.0 if self.air else 0.0, self.land_t, 1.0 if sprint else 0.0,
+                self.vy, h["speed"]], cues
 
     def _attack(self):
         self.attack_t = 0.0
@@ -235,6 +285,9 @@ class Game:
         for ox in (-1, 0, 1):
             for oz in (-1, 0, 1):
                 c = self.colliders.get((cx + ox, cz + oz))
+                t = None if self.no_trees else self.tree_cols.get((cx + ox, cz + oz))
+                if t is not None and t.shape[0]:
+                    c = t if c is None or c.shape[0] == 0 else np.concatenate([c, t])
                 if c is None or c.shape[0] == 0:
                     continue
                 dx = x - c[:, 0]

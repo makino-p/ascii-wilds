@@ -3,33 +3,33 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiShader, makeAtlas } from './ascii.js';
+import { AsciiPass, makeAtlas } from './ascii.js';
 import { Sound } from './audio.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
 const VERSION = '2.0.0';
 const CHUNK = 32;
-const BASE_R = 4;            // chunks of terrain/trees around the hero
+let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
 const MOON = new THREE.Vector3(-0.45, 0.80, -0.40).normalize();
 const SUN = new THREE.Vector3(0.55, 0.62, -0.35).normalize();
 const CEL = MOON.clone();          // current celestial light direction (sun by day, moon by night)
 const sound = new Sound();
 window.AW = { sound };
+// quality presets – 'low' drops trees and wind completely (for weak integrated GPUs)
 const QUALITY = [
-  { cell: [4, 7], grass: 1.0, dpr: 2 },
-  { cell: [5, 9], grass: 0.85, dpr: 1.5 },
-  { cell: [7, 12], grass: 0.55, dpr: 1 },
+  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, fireflies: 110 },
+  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, fireflies: 70 },
+  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, fireflies: 35 },
 ];
 const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) {
   document.body.classList.add('touch');
-  $('help').textContent = 'левая половина — джойстик\nправая — повернуть камеру\n⚔ удар   » рывок   ⚒ оружие\n◎ вид камеры   ☾ день/ночь\nM карта   ≡ герой   ? скрыть';
+  $('help').textContent = 'левая половина — джойстик (до края — бег)\nправая — повернуть камеру\n⚔ удар  ⤒ прыжок  » рывок  ⚒ оружие\n◎ вид камеры   ☾ день/ночь\nM карта   ≡ герой   ? скрыть';
   document.querySelector('.keys').textContent = 'нажмите на карточку, затем «Начать»';
 }
 const store = {
@@ -37,6 +37,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
 };
 let quality = store.get('aw3_quality', isTouch ? 2 : 1);
+let autoQuality = store.get('aw3_quality', null) === null;   // adapt to the GPU until the player picks one
 
 const setStatus = (s, p) => { $('status').textContent = s; if (p != null) $('bar').firstElementChild.style.width = (p * 100) + '%'; };
 const fail = (e) => { console.error(e); $('err').textContent = 'Ошибка: ' + (e && e.message ? e.message : e); $('loader').style.display = 'flex'; };
@@ -52,7 +53,7 @@ const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 900);
 const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
 const composer = new EffectComposer(renderer, rt);
 composer.addPass(new RenderPass(scene, camera));
-const asciiPass = new ShaderPass(AsciiShader);
+const asciiPass = new AsciiPass();
 composer.addPass(asciiPass);
 const bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.5, 0.4, 0.7);
 composer.addPass(bloom);
@@ -69,12 +70,31 @@ function onResize() {
   camera.aspect = W / H;
   camera.updateProjectionMatrix();
   const cw = Math.max(3, Math.round(q.cell[0] * dpr)), ch = Math.max(5, Math.round(q.cell[1] * dpr));
-  const u = asciiPass.uniforms;
-  u.uRes.value.set(Math.round(W * dpr), Math.round(H * dpr));
-  u.uCell.value.set(cw, ch);
-  if (u.tGlyph.value) u.tGlyph.value.dispose();
-  u.tGlyph.value = makeAtlas(cw, ch);
-  for (const c of chunks.values()) if (c.grass) setGrassRange(c.grass);
+  asciiPass.configure(Math.round(W * dpr), Math.round(H * dpr), cw, ch, makeAtlas(cw, ch));
+  bloom.setSize(Math.round(W * dpr * q.bloom), Math.round(H * dpr * q.bloom));
+  for (const t of [composer.renderTarget1, composer.renderTarget2]) if (t.samples !== q.msaa) { t.samples = q.msaa; t.dispose(); }
+  applyQuality();
+}
+// trees, wind, lights and draw distance follow the quality preset
+function applyQuality() {
+  const q = QUALITY[quality];
+  BASE_R = q.baseR;
+  for (const e of chunks.values()) {
+    if (e.grass) setGrassRange(e.grass);
+    if (e.base) e.base.traverse((o) => { if (o.userData.tree) o.visible = q.trees; });
+  }
+  grassMat.uniforms.uSway.value = q.wind ? 1 : 0;
+  leafMat.uniforms.uSway.value = q.wind ? 0.22 : 0;
+  lanternLights.forEach((l, i) => { l.visible = i < q.lights; });
+  ffGeo.setDrawRange(0, q.fireflies);
+  if (typeof worker !== 'undefined' && worker) worker.postMessage({ type: 'request', list: [] });
+  pendingEvents.push('notrees:' + (q.trees ? 0 : 1));
+}
+function setQuality(qi, auto = false) {
+  quality = qi;
+  if (!auto) { store.set('aw3_quality', qi); autoQuality = false; }
+  onResize();
+  toast('Качество: ' + QUALITY[qi].name + (auto ? ' (авто)' : ''));
 }
 addEventListener('resize', () => { clearTimeout(onResize.t); onResize.t = setTimeout(onResize, 100); });
 
@@ -148,7 +168,7 @@ function strokeMaterial(sway, push) {
         float wa = 0.4 + sin(uTime * 0.05) * 0.6;
         vec2 wdir = vec2(cos(wa), sin(wa));
         float wave = sin(dot(p.xz, wdir) * 0.16 - uTime * 1.6);
-        float gust = wave * 0.5 + 0.5;
+        float gust = (wave * 0.5 + 0.5) * step(0.001, uSway);
         float big = sin(dot(p.xz, vec2(-wdir.y, wdir.x)) * 0.045 + uTime * 0.35) * 0.35 + 0.65;
         gust *= big;
         float flutter = sin(uTime * (2.6 + rnd * 1.8) + p.x * 1.9 + p.z * 1.4 + rnd * 6.28);
@@ -217,9 +237,13 @@ const waterMat = new THREE.ShaderMaterial({
       float tw = fract(h * 13.7 + uTime * 0.45);
       float spark = step(0.90, h) * smoothstep(0.0, 0.25, tw) * smoothstep(1.0, 0.55, tw);
       float rip = smoothstep(0.15, 0.45, n2 + n1 * 0.2);
-      vec3 col = mix(vec3(0.010, 0.020, 0.040), vec3(0.08, 0.16, 0.22), uDay);
-      col += vec3(0.05, 0.08, 0.12) * rip;
-      col += vec3(0.75, 0.85, 1.0) * spark * (0.8 - uDay * 0.3);
+      // deep navy / teal patches with bright cyan ripples and white sparkles
+      float patchy = noise(p * 0.08 + uTime * 0.02);
+      vec3 deepN = mix(vec3(0.004, 0.014, 0.045), vec3(0.0, 0.05, 0.07), patchy);
+      vec3 deepD = mix(vec3(0.02, 0.16, 0.30), vec3(0.02, 0.32, 0.36), patchy);
+      vec3 col = mix(deepN, deepD, uDay);
+      col += mix(vec3(0.03, 0.16, 0.24), vec3(0.15, 0.45, 0.5), uDay) * rip;
+      col += vec3(0.8, 0.95, 1.0) * spark * (1.0 - uDay * 0.3);
       vec3 mc = mix(vec3(0.85, 0.9, 1.0), vec3(1.0, 0.92, 0.7), uDay);
       col += mc * (disc * 1.4 + halo);
       gl_FragColor = vec4(applyFog(col, vDist), 0.5);
@@ -337,7 +361,29 @@ const broadTrunk = (() => {
   }
   return mergeGeometries(parts.map((g) => g.toNonIndexed()));
 })();
-const pineTrunk = new THREE.CylinderGeometry(0.008, 0.04, 1.0, 7).translate(0, 0.5, 0);
+// sakura: short leaning trunk that splits into spreading, twisting branches
+const pineTrunk = (() => {
+  const parts = [];
+  const seg = (x0, y0, z0, x1, y1, z1, r0, r1) => {
+    const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), d = b.clone().sub(a);
+    const g = new THREE.CylinderGeometry(r1, r0, d.length(), 7).translate(0, d.length() / 2, 0);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()));
+    g.translate(a.x, a.y, a.z);
+    parts.push(g.toNonIndexed());
+  };
+  seg(0, 0, 0, 0.04, 0.3, 0.02, 0.07, 0.055);
+  seg(0.04, 0.3, 0.02, -0.02, 0.5, 0.0, 0.055, 0.045);
+  const r = seededRand(31);
+  for (let i = 0; i < 5; i++) {
+    const a = i / 5 * Math.PI * 2 + r() * 0.6, L = 0.28 + r() * 0.12;
+    const mx = Math.cos(a) * L * 0.55, mz = Math.sin(a) * L * 0.55;
+    seg(-0.02, 0.48, 0, mx, 0.62 + r() * 0.08, mz, 0.035, 0.022);
+    seg(mx, 0.66, mz, Math.cos(a + 0.3) * L, 0.78 + r() * 0.1, Math.sin(a + 0.3) * L, 0.022, 0.01);
+  }
+  for (let i = 0; i < 3; i++) parts.push(new THREE.ConeGeometry(0.035, 0.12, 5).rotateZ(1.2).rotateY(i * 2.1).translate(0, 0.02, 0).toNonIndexed());
+  return mergeGeometries(parts);
+})();
+const sakuraBark = new THREE.MeshStandardMaterial({ color: 0x4e3238, roughness: 0.95 });
 const rockGeos = [0, 1, 2, 3].map((v) => {
   const g = new THREE.IcosahedronGeometry(1, v % 2);
   const p = g.attributes.position;
@@ -406,9 +452,10 @@ function buildBase(c) {
   const T = c.trees, nt = T.length / 7;
   const broad = [], pine = [];
   for (let i = 0; i < nt; i++) (T[i * 7 + 4] === 1 ? pine : broad).push(i);
-  for (const [list, geom] of [[broad, broadTrunk], [pine, pineTrunk]]) {
+  for (const [list, geom, m] of [[broad, broadTrunk, trunkMat], [pine, pineTrunk, sakuraBark]]) {
     if (!list.length) continue;
-    const im = new THREE.InstancedMesh(geom, trunkMat, list.length);
+    const im = new THREE.InstancedMesh(geom, m, list.length);
+    im.userData.tree = true; im.visible = QUALITY[quality].trees;
     list.forEach((i, n) => {
       const h = T[i * 7 + 3];
       tmpP.set(T[i * 7], T[i * 7 + 1], T[i * 7 + 2]);
@@ -458,6 +505,7 @@ function buildBase(c) {
   inst(logGeo, logMat, byKind[1]);
   inst(mushStem, stemMat, byKind[2], 1.2);
   inst(mushCap, capMat, byKind[2], 1.2, (i) => new THREE.Color().setHSL(0.45 + P[i * 6 + 5] * 0.35, 1, 0.55).multiplyScalar(1.6));
+  g.userData.sakura = pine.map((i) => new THREE.Vector3(T[i * 7], T[i * 7 + 1] + T[i * 7 + 3] * 0.75, T[i * 7 + 2]));
   g.userData.lanterns = byKind[0].map((i) => new THREE.Vector3(P[i * 6], P[i * 6 + 1] + 0.92, P[i * 6 + 2]));
   // foliage strokes
   if (c.leafPos.length) {
@@ -465,7 +513,9 @@ function buildBase(c) {
     lg.setAttribute('position', new THREE.BufferAttribute(c.leafPos, 3));
     lg.setAttribute('acol', new THREE.BufferAttribute(c.leafCol, 4, true));
     lg.computeBoundingSphere();
-    g.add(new THREE.LineSegments(lg, leafMat));
+    const leaves = new THREE.LineSegments(lg, leafMat);
+    leaves.userData.tree = true; leaves.visible = QUALITY[quality].trees;
+    g.add(leaves);
   }
   scene.add(g);
   return g;
@@ -482,8 +532,11 @@ function buildGrass(c) {
   scene.add(ls);
   return ls;
 }
-function setGrassRange(ls) {
-  const n = Math.floor(ls.userData.count / 2 * QUALITY[quality].grass) * 2;
+function setGrassRange(ls, dist = ls.userData.dist ?? 0) {
+  ls.userData.dist = dist;
+  // blades are shuffled, so a prefix is an even thinning: full density nearby, sparse far away
+  const lod = dist < 18 ? 1.0 : dist < 32 ? 0.55 : 0.3;
+  const n = Math.floor(ls.userData.count / 2 * QUALITY[quality].grass * lod) * 2;
   ls.geometry.setDrawRange(0, n);
 }
 
@@ -530,6 +583,7 @@ function updateChunks(px, pz) {
     const nx = Math.max(e.cx * CHUNK, Math.min(px, e.cx * CHUNK + CHUNK)), nz = Math.max(e.cz * CHUNK, Math.min(pz, e.cz * CHUNK + CHUNK));
     const dist = Math.hypot(nx - px, nz - pz);
     if (e.grass && dist > GRASS_DIST + 24) { disposeObj(e.grass); e.grass = null; e.reqGrass = false; }
+    else if (e.grass && Math.abs((e.grass.userData.dist ?? -99) - dist) > 4) setGrassRange(e.grass, dist);
     if (dist > BASE_R * CHUNK + 40 && e.base) {
       disposeObj(e.base); disposeObj(e.grass);
       chunks.delete(k); drop.push([e.cx, e.cz]);
@@ -724,7 +778,7 @@ function shockwave(x, z) {
   trample(x, z, 3.2, 0, 0, 1, true);
   shake = 0.35;
 }
-let shake = 0;
+let shake = 0, camDip = 0;
 
 // dash afterimages
 const ghostMats = heroes.map((h) => fxBlend(new THREE.MeshBasicMaterial({ color: h.kind === 'samurai' ? 0xff4048 : 0x60a8ff, opacity: 0.6 })));
@@ -740,7 +794,7 @@ function spawnGhost(h, idx) {
 // =================================================================== worker
 const worker = new Worker('js/worker.js?v=' + VERSION);
 let ready = false, inFlight = false, stepId = 0;
-const state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, reach: 2.5, weapon: 0, vx: 0, vz: 0, time: 0 };
+const state = window.AW.state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, reach: 2.5, weapon: 0, jumpH: 0, air: false, landT: 9, sprint: false, vy: 0, landV: 0, vx: 0, vz: 0, vyS: 0, time: 0 };
 let pendingEvents = [];
 let gameMode = 'loading';  // loading | menu | play
 let choice = 0;
@@ -759,7 +813,7 @@ worker.onmessage = (ev) => {
     const s = m.state, now = performance.now() / 1000;
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
-    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, time: now });
+    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], time: now });
     for (const c of m.chunks) onChunk(c);
     handleCues(m.cues);
     if (gameMode === 'loading' && m.pending === 0 && [...chunks.values()].filter((e) => e.base).length >= 9) startMenu();
@@ -791,6 +845,25 @@ function handleCues(cues) {
         emit(state.x + dx * r, Math.max(gy, 0) + 0.25, state.z + dz * r, dx * 2 + fwd.x, 2 + Math.random() * 3, dz * 2 + fwd.z, 0.7 + Math.random() * 0.6, 0.25, 0.75, 0.45, 0.05, 6, 0.95);
       }
       for (let i = 0; i < 14; i++) emit(state.x + fwd.x * 1.4, state.y + 1.1, state.z + fwd.z * 1.4, (Math.random() - 0.5) * 6, Math.random() * 4, (Math.random() - 0.5) * 6, 0.35, h.slashColor.r * 3, h.slashColor.g * 3, h.slashColor.b * 3, 0.05, 4, 0.9);
+    } else if (c === 'jump' || c === 'jump2') {
+      sound.play(state.hero ? 'gear' : 'cloth', 0.5, 1.1);
+      sound.play('whoosh_s', c === 'jump2' ? 0.45 : 0.25, 0.7);
+      const gy = Math.max(heightAt(state.x, state.z) ?? state.y, 0);
+      for (let i = 0; i < 14; i++) emit(state.x, gy + 0.1, state.z, (Math.random() - 0.5) * 2.5, 0.5 + Math.random(), (Math.random() - 0.5) * 2.5, 0.6, 0.35, 0.55, 0.4, 0.04, 3, 0.95);
+      trample(state.x, state.z, 0.9, 0, 0, 0.8, true);
+    } else if (c.startsWith('land:')) {
+      const v = +c.slice(5);
+      state.landV = v;
+      sound.play('land_grass', Math.min(1, 0.35 + v * 0.08), 0.95);
+      if (state.hero) sound.play('gear', Math.min(0.8, 0.25 + v * 0.06));
+      const gy = Math.max(heightAt(state.x, state.z) ?? state.y, 0);
+      for (let i = 0; i < 10 + v * 3; i++) {
+        const a = Math.random() * 6.283, sp = 1 + Math.random() * v * 0.35;
+        emit(state.x, gy + 0.08, state.z, Math.cos(a) * sp, 0.4 + Math.random() * 0.8, Math.sin(a) * sp, 0.7, 0.35, 0.6, 0.42, 0.045, 2.5, 0.94);
+      }
+      trample(state.x, state.z, 1.0 + v * 0.12, 0, 0, 1, true);
+      camDip = Math.min(0.35, v * 0.035);
+      if (state.depth > 0.05) { spawnRipple(state.x, state.z); spawnRipple(state.x, state.z); }
     } else if (c === 'dash') {
       for (let i = 0; i < 4; i++) setTimeout(() => spawnGhost(heroes[state.hero], state.hero), i * 45);
       sound.play('swoosh', 0.55, 1.25); sound.play(state.hero ? 'gear' : 'cloth', 0.45);
@@ -832,7 +905,7 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (gameMode !== 'play') return;
-  const map = { Space: 'attack', KeyJ: 'attack', ShiftLeft: 'dash', ShiftRight: 'dash', KeyK: 'dash' };
+  const map = { Space: 'jump', KeyJ: 'attack', KeyK: 'dash', KeyL: 'dash' };
   if (map[e.code]) pendingEvents.push(map[e.code]);
   if (e.code === 'KeyT') toggleDay();
   if (e.code === 'KeyN') { sound.setMuted(!sound.muted); toast(sound.muted ? 'Звук выключен' : 'Звук включён'); }
@@ -842,7 +915,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyZ' && state.hero === 1) { setArmor(loadout.armor + 1); toast(ARMORS[loadout.armor].name); }
   if (e.code === 'KeyM') toggleMap();
   if (e.code === 'KeyH') $('help').classList.toggle('hide');
-  if (e.code === 'KeyG') { quality = (quality + 1) % QUALITY.length; store.set('aw3_quality', quality); onResize(); toast('Качество: ' + ['высокое', 'среднее', 'низкое'][quality]); }
+  if (e.code === 'KeyG') setQuality((quality + 1) % QUALITY.length);
   if (e.code === 'KeyF') { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); else document.exitFullscreen?.(); }
   if (e.code === 'Escape' && performance.now() - unlockedAt > 250) openMenu();   // first Esc only frees the cursor
   if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
@@ -914,6 +987,7 @@ function touchBtn(id, fn) {
 }
 touchBtn('bAtk', () => pendingEvents.push('attack'));
 touchBtn('bDash', () => pendingEvents.push('dash'));
+touchBtn('bJump', () => pendingEvents.push('jump'));
 touchBtn('bT', () => toggleDay());
 touchBtn('bM', () => toggleMap());
 touchBtn('bE', () => openMenu());
@@ -1010,7 +1084,9 @@ function frame(nowMs) {
   // ---- logic step in the worker (one request in flight)
   if (!inFlight) {
     const [mx, mz] = gameMode === 'play' ? moveInput() : [0, 0];
-    worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(',') });
+    // Shift (or the stick pushed to the edge) = sprint, and a twice-as-high jump
+    const sprint = gameMode === 'play' && (keys.has('ShiftLeft') || keys.has('ShiftRight') || (stick.id !== null && Math.hypot(stick.dx, stick.dy) > 0.92));
+    worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(','), held: sprint ? 1 : 0 });
     frame.lastStep = now;
     pendingEvents = [];
     inFlight = true;
@@ -1022,7 +1098,7 @@ function frame(nowMs) {
   // ---- extrapolated hero position
   const lag = Math.min(0.08, now - state.time);
   const hx = state.x + state.vx * lag, hz = state.z + state.vz * lag;
-  const hy = state.y;
+  const hy = state.y + (state.air ? state.vy * lag : 0);
   shared.uHero.value.set(hx, hy, hz);
 
   // ---- heroes
@@ -1062,7 +1138,10 @@ function frame(nowMs) {
     if (!cam.init) { cam.tx = hx; cam.ty = hy; cam.tz = hz; cam.init = true; }
     const mode = CAM_MODES[cam.mode];
     const lookUp = mode.follow ? 1.35 : 1.0;
-    cam.tx += (hx - cam.tx) * k; cam.ty += (hy + lookUp - cam.ty) * k; cam.tz += (hz - cam.tz) * k;
+    // vertical follow is softer so jumps and landings feel smooth
+    const ky = 1 - Math.exp(-dt * (state.air ? 2.2 : 5));
+    camDip *= Math.exp(-dt * 5);
+    cam.tx += (hx - cam.tx) * k; cam.ty += (hy + lookUp - camDip - cam.ty) * ky; cam.tz += (hz - cam.tz) * k;
     // side view: swing the camera behind the hero while walking
     if (mode.follow && state.speed > 1.0 && performance.now() - cam.lastDrag > 1500 && state.attackT < 0) {
       const target = state.yaw + Math.PI;
@@ -1121,7 +1200,7 @@ function frame(nowMs) {
   if (gameMode === 'play' && state.depth > 0.05 && state.speed > 0.5 && Math.random() < dt * 10) {
     emit(hx + (Math.random() - 0.5) * 0.6, 0.05, hz + (Math.random() - 0.5) * 0.6, (Math.random() - 0.5), 1 + Math.random(), (Math.random() - 0.5), 0.5, 0.5, 0.65, 0.9, 0.035, 8, 0.98);
   }
-  if (gameMode === 'play' && state.speed > 0.6 && state.depth < 0.05) {
+  if (gameMode === 'play' && state.speed > 0.6 && state.depth < 0.05 && !state.air) {
     const m = Math.hypot(state.vx, state.vz) || 1;
     trample(hx, hz, state.dash ? 1.1 : 0.7, state.vx / m, state.vz / m, state.dash ? 1 : 0.8, true);
   }
@@ -1131,8 +1210,10 @@ function frame(nowMs) {
   rim.position.set(hh.x - (camera.position.x - hh.x), hh.y + 6, hh.z - (camera.position.z - hh.z));
   rim.target.position.copy(hh);
   rim.intensity = 0.9 * (1 - day * 0.7);
+  updatePetals(hh.x, hh.z, dt);
   updateParticles(dt);
   updateFireflies(now, hh.x, hh.z, dt);
+  autoTune(dt);
 
   if (mapOpen) { mapTimer += dt; if (mapTimer > 1) { mapTimer = 0; worker.postMessage({ type: 'minimap', size: 120, scale: 6 }); } }
   $('coords').textContent = `${Math.round(hx)}, ${Math.round(hz)} · ${day > 0.5 ? 'день' : 'ночь'}`;
@@ -1140,6 +1221,37 @@ function frame(nowMs) {
   composer.render();
   fpsN++;
   if (nowMs - fpsT > 1000) { $('fps').textContent = fpsN + ' fps'; fpsN = 0; fpsT = nowMs; }
+}
+
+// sakura petals drifting down from nearby blossoming trees
+let petalT = 0;
+function updatePetals(hx, hz, dt) {
+  if (!QUALITY[quality].trees) return;
+  petalT += dt;
+  if (petalT < 0.05) return;
+  petalT = 0;
+  const near = [];
+  for (const e of chunks.values()) if (e.base && e.base.userData.sakura) for (const v of e.base.userData.sakura) if (Math.abs(v.x - hx) < 30 && Math.abs(v.z - hz) < 30) near.push(v);
+  if (!near.length) return;
+  for (let i = 0; i < 2; i++) {
+    const v = near[(Math.random() * near.length) | 0];
+    const pal = [[1.0, 0.62, 0.78], [1.0, 0.82, 0.9], [0.95, 0.45, 0.65]][(Math.random() * 3) | 0];
+    const k = 0.75 - day * 0.35;
+    emit(v.x + (Math.random() - 0.5) * 4, v.y + (Math.random() - 0.3) * 1.5, v.z + (Math.random() - 0.5) * 4,
+      0.5 + Math.random() * 0.6, -0.1, 0.25 + Math.random() * 0.4, 6 + Math.random() * 3, pal[0] * k, pal[1] * k, pal[2] * k, 0.045, 0.35, 0.995);
+  }
+}
+
+// automatic quality: drop a level if the frame rate stays low (until the player chooses)
+let tuneT = 0, tuneN = 0, tuneSum = 0;
+function autoTune(dt) {
+  if (!autoQuality || gameMode !== 'play') return;
+  tuneT += dt; tuneN++; tuneSum += dt;
+  if (tuneT < 4) return;
+  const fps = tuneN / tuneSum;
+  tuneT = tuneN = tuneSum = 0;
+  if (fps < 42 && quality < QUALITY.length - 1) setQuality(quality + 1, true);
+  else if (fps >= 42) autoQuality = false;          // settled
 }
 
 let stepIdx = 0, audioT = 0, nearWater = 0;
@@ -1160,9 +1272,9 @@ function audioFrame(hx, hz, dt) {
   const idx = Math.floor(state.walk);
   if (idx !== stepIdx) {
     stepIdx = idx;
-    if (state.speed > 0.6 && !state.dash) {
+    if (state.speed > 0.6 && !state.dash && !state.air) {
       const h = heightAt(hx, hz) ?? 1;
-      const run = state.speed > 4.4;
+      const run = state.sprint;
       let name = run ? 'run_grass' : 'step_grass', vol = 0.5;
       if (state.depth > 0.05) { name = 'step_dirt'; vol = 0.25; spawnRipple(hx, hz); }
       else if (h > 28) name = 'step_snow';
