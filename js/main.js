@@ -852,6 +852,7 @@ let ready = false, inFlight = false, stepId = 0;
 const dragonState = { p: new THREE.Vector3(), v: new THREE.Vector3(), mode: 0 };
 const state = window.AW.state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, reach: 2.5, weapon: 0, jumpH: 0, air: false, landT: 9, sprint: false, vy: 0, landV: 0, vx: 0, vz: 0, vyS: 0, time: 0 };
 let pendingEvents = [];
+window.AW.dragon = () => dragonState;
 window.AW.ev = (e) => pendingEvents.push(e);
 let gameMode = 'loading';  // loading | menu | play
 let choice = 0;
@@ -973,7 +974,7 @@ const CAM_MODES = [
   { name: 'Сверху-сбоку', pitch: 0.62, dist: 8.5 },
   { name: 'Сбоку, за спиной', pitch: 0.2, dist: 5.2, follow: true },
 ];
-const cam = { yaw: 0.84, pitch: 0.62, dist: 8.5, tx: 0, ty: 0, tz: 0, init: false, mode: store.get('aw3_cam', 1), lastDrag: 0 };
+const cam = window.AW.cam = { yaw: 0.84, pitch: 0.62, dist: 8.5, tx: 0, ty: 0, tz: 0, init: false, mode: store.get('aw3_cam', 1), lastDrag: 0 };
 cam.pitchT = CAM_MODES[cam.mode].pitch; cam.distT = CAM_MODES[cam.mode].dist;
 function setCamMode(m) {
   cam.mode = (m + CAM_MODES.length) % CAM_MODES.length; store.set('aw3_cam', cam.mode);
