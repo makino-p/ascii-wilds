@@ -1030,7 +1030,7 @@ $('pause').addEventListener('click', () => { if (gameMode === 'play') { lockPoin
 document.addEventListener('mousemove', (e) => {
   if (!locked() || gameMode !== 'play') return;
   cam.yaw -= e.movementX * 0.0028;
-  cam.pitchT = Math.max(0.08, Math.min(1.4, cam.pitchT + e.movementY * 0.0022));
+  cam.pitchT = Math.max(-0.75, Math.min(1.4, cam.pitchT + e.movementY * 0.0022));
   cam.lastDrag = performance.now();
 });
 canvas.addEventListener('mousedown', (e) => {
@@ -1060,7 +1060,7 @@ addEventListener('pointermove', (e) => {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
     cam.yaw -= dx * 0.006;
-    cam.pitchT = Math.max(0.08, Math.min(1.4, cam.pitchT + dy * 0.004));
+    cam.pitchT = Math.max(-0.75, Math.min(1.4, cam.pitchT + dy * 0.004));
     cam.lastDrag = performance.now();
   }
 });
@@ -1391,7 +1391,10 @@ function audioFrame(hx, hz, dt) {
   }
 }
 
-function placeCamera(dist, pitch) {
+function placeCamera(dist, pitchIn) {
+  // below the lowest orbit angle the camera stops sinking and looks up at the sky instead
+  const pitch = Math.max(pitchIn, 0.1);
+  const lookUp = Math.max(0, 0.1 - pitchIn);
   camera.position.set(
     cam.tx + Math.sin(cam.yaw) * Math.cos(pitch) * dist,
     cam.ty + Math.sin(pitch) * dist,
@@ -1399,7 +1402,7 @@ function placeCamera(dist, pitch) {
   const g = heightAt(camera.position.x, camera.position.z);
   if (g !== null && camera.position.y < g + 1.2) camera.position.y = g + 1.2;
   if (camera.position.y < 0.6) camera.position.y = 0.6;
-  tmpV.set(cam.tx, cam.ty, cam.tz);
+  tmpV.set(cam.tx, cam.ty + Math.tan(Math.min(lookUp * 1.6, 1.2)) * dist, cam.tz);
   camera.lookAt(tmpV);
 }
 
