@@ -4,11 +4,11 @@
 import * as THREE from 'three';
 
 export class Clouds {
-  constructor(scene, count = 22) {
+  constructor(scene, count = 45) {
     this.count = count;
-    this.puffsPer = 14;
-    const geo = new THREE.IcosahedronGeometry(1, 2);
-    this.mat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x3a4458 });
+    this.puffsPer = 18;
+    const geo = new THREE.IcosahedronGeometry(1, 1);         // low-poly: hundreds of puffs stay cheap
+    this.mat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x3a4458, fog: false });   // the dark night fog would turn distant clouds black
     this.mesh = new THREE.InstancedMesh(geo, this.mat, count * this.puffsPer);
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
@@ -20,7 +20,7 @@ export class Clouds {
 
   _make() {
     const puffs = [];
-    const w = 5 + Math.random() * 9;              // cloud size (m)
+    const w = 10 + Math.random() * 16;             // cloud size (m)
     for (let k = 0; k < this.puffsPer; k++) {
       const a = Math.random() * Math.PI * 2, r = Math.random() * w * 0.6;
       const s = w * (0.18 + Math.random() * 0.22) * (1 - r / (w * 1.5));
@@ -31,9 +31,9 @@ export class Clouds {
 
   _place(c, hx, hy, hz, far) {
     const a = Math.random() * Math.PI * 2;
-    const r = far ? 110 + Math.random() * 30 : 15 + Math.random() * 120;
+    const r = far ? 150 + Math.random() * 25 : 20 + Math.random() * 150;
     c.x = hx + Math.cos(a) * r; c.z = hz + Math.sin(a) * r;
-    c.y = Math.max(hy, 0) + 11 + Math.random() * 16;      // same band the dragon cruises in
+    c.y = Math.max(hy, 0) + 12 + Math.random() * 22;      // same band the dragon cruises in
     c.placed = true;
   }
 
@@ -44,7 +44,7 @@ export class Clouds {
       const c = this.clouds[i];
       if (!c.placed) this._place(c, hx, hy, hz, false);
       c.x += windX * dt; c.z += windZ * dt;
-      if (Math.hypot(c.x - hx, c.z - hz) > 145) this._place(c, hx, hy, hz, true);
+      if (Math.hypot(c.x - hx, c.z - hz) > 180) this._place(c, hx, hy, hz, true);
       // never directly over the hero: the top-down camera must not end up inside a cloud
       if (i >= visible || Math.hypot(c.x - hx, c.z - hz) < c.w + 10) continue;
       for (const p of c.puffs) {
@@ -59,6 +59,6 @@ export class Clouds {
     this.mesh.count = n;
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
-    this.mat.emissive.setRGB(0.24 + day * 0.4, 0.28 + day * 0.4, 0.36 + day * 0.36);   // moonlit by night, bright white by day
+    this.mat.emissive.setRGB(0.36 + day * 0.3, 0.4 + day * 0.3, 0.5 + day * 0.25);   // moonlit by night, bright white by day
   }
 }

@@ -12,7 +12,7 @@ import { Dragon } from './dragon.js';
 import { Clouds } from './clouds.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
-const VERSION = '2.2.1';
+const VERSION = '2.2.3';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -23,9 +23,9 @@ const sound = new Sound();
 window.AW = { sound };
 // quality presets – 'low' drops trees and wind completely (for weak integrated GPUs)
 const QUALITY = [
-  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, fireflies: 110, clouds: 22 },
-  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, fireflies: 70, clouds: 16 },
-  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, fireflies: 35, clouds: 10 },
+  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, fireflies: 110, clouds: 45 },
+  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, fireflies: 70, clouds: 32 },
+  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, fireflies: 35, clouds: 18 },
 ];
 const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -624,7 +624,7 @@ scene.add(blob);
 
 // =================================================================== dragon + light orbs
 const dragon = new Dragon(scene);
-const clouds = new Clouds(scene, 22);
+const clouds = new Clouds(scene, 45);
 const orbs = new Map();     // id -> { p, target }
 const OMAX = 24, OB = 10;
 const orbGeo = new THREE.BufferGeometry();
