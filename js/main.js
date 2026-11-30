@@ -12,7 +12,7 @@ import { Dragon } from './dragon.js';
 import { Clouds } from './clouds.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this

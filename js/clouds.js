@@ -6,9 +6,9 @@ import * as THREE from 'three';
 export class Clouds {
   constructor(scene, count = 22) {
     this.count = count;
-    this.puffsPer = 9;
-    const geo = new THREE.IcosahedronGeometry(1, 1);
-    this.mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true, emissive: 0x1a2230 });
+    this.puffsPer = 14;
+    const geo = new THREE.IcosahedronGeometry(1, 2);
+    this.mat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x3a4458 });
     this.mesh = new THREE.InstancedMesh(geo, this.mat, count * this.puffsPer);
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
@@ -23,10 +23,10 @@ export class Clouds {
     const w = 5 + Math.random() * 9;              // cloud size (m)
     for (let k = 0; k < this.puffsPer; k++) {
       const a = Math.random() * Math.PI * 2, r = Math.random() * w * 0.6;
-      const s = w * (0.25 + Math.random() * 0.3) * (1 - r / (w * 1.4));
+      const s = w * (0.18 + Math.random() * 0.22) * (1 - r / (w * 1.5));
       puffs.push({ x: Math.cos(a) * r, y: Math.random() * w * 0.18 + s * 0.2, z: Math.sin(a) * r * 0.6, s });
     }
-    return { x: 0, y: 0, z: 0, puffs, w, placed: false, shade: 0.75 + Math.random() * 0.25 };
+    return { x: 0, y: 0, z: 0, puffs, w, placed: false, shade: 0.85 + Math.random() * 0.15 };
   }
 
   _place(c, hx, hy, hz, far) {
@@ -52,13 +52,13 @@ export class Clouds {
         this._s.set(p.s, p.s * 0.62, p.s);
         this._m.compose(this._p, this._q, this._s);
         this.mesh.setMatrixAt(n, this._m);
-        this.mesh.setColorAt(n, this._c.setScalar(c.shade * (0.55 + day * 0.45)));
+        this.mesh.setColorAt(n, this._c.setRGB(c.shade * (0.78 + day * 0.22), c.shade * (0.82 + day * 0.18), c.shade));
         n++;
       }
     }
     this.mesh.count = n;
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
-    this.mat.emissive.setRGB(0.1 + day * 0.2, 0.13 + day * 0.2, 0.19 + day * 0.2);
+    this.mat.emissive.setRGB(0.24 + day * 0.4, 0.28 + day * 0.4, 0.36 + day * 0.36);   // moonlit by night, bright white by day
   }
 }
