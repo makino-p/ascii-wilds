@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { AsciiShader, makeAtlas } from './ascii.js';
-import { buildSamurai, buildKnight, animate } from './heroes.js';
+import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
 const VERSION = '2.0.0';
 const CHUNK = 32;
@@ -24,7 +24,7 @@ const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) {
   document.body.classList.add('touch');
-  $('help').textContent = 'левая половина — джойстик\nправая — повернуть камеру\n⚔ удар   » рывок   ☾ день/ночь\nM карта   ≡ герой   ? скрыть';
+  $('help').textContent = 'левая половина — джойстик\nправая — повернуть камеру\n⚔ удар   » рывок   ⚒ оружие\n◎ вид камеры   ☾ день/ночь\nM карта   ≡ герой   ? скрыть';
   document.querySelector('.keys').textContent = 'нажмите на карточку, затем «Начать»';
 }
 const store = {
@@ -85,31 +85,86 @@ const fogGLSL = /* glsl */`
   uniform vec3 uFogColor; uniform float uFogDensity;
   vec3 applyFog(vec3 c, float d){ float f = 1.0 - exp(-uFogDensity * uFogDensity * d * d); return mix(c, uFogColor, clamp(f, 0.0, 1.0)); }`;
 
+// ---- trample map: grass remembers footsteps and sword cuts (world-wrapped 128 m)
+const TR_N = 256, TR_SIZE = 128;
+const trData = new Uint8Array(TR_N * TR_N * 4);
+for (let i = 0; i < TR_N * TR_N; i++) { trData[i * 4] = 128; trData[i * 4 + 1] = 128; }
+const trTex = new THREE.DataTexture(trData, TR_N, TR_N, THREE.RGBAFormat);
+trTex.wrapS = trTex.wrapT = THREE.RepeatWrapping;
+trTex.magFilter = trTex.minFilter = THREE.LinearFilter;
+trTex.needsUpdate = true;
+const trDirty = { on: false, t: 0 };
+function trample(x, z, r, dx, dz, k = 1, radial = true) {
+  const c = TR_N / TR_SIZE;
+  const cx = x * c, cz = z * c, R = r * c;
+  for (let j = Math.floor(cz - R); j <= Math.ceil(cz + R); j++) {
+    for (let i = Math.floor(cx - R); i <= Math.ceil(cx + R); i++) {
+      const ddx = i - cx, ddz = j - cz, d = Math.hypot(ddx, ddz);
+      if (d > R) continue;
+      const ii = ((i % TR_N) + TR_N) % TR_N, jj = ((j % TR_N) + TR_N) % TR_N, o = (jj * TR_N + ii) * 4;
+      let vx = dx, vz = dz;
+      if (radial && d > 0.01) { vx = vx * 0.5 + ddx / d * 0.8; vz = vz * 0.5 + ddz / d * 0.8; }
+      const m = Math.hypot(vx, vz) || 1;
+      const s = k * (1 - d / R * 0.6);
+      if (s * 255 > trData[o + 2]) {
+        trData[o] = 128 + (vx / m) * 127; trData[o + 1] = 128 + (vz / m) * 127;
+        trData[o + 2] = Math.min(255, s * 255);
+      }
+    }
+  }
+  trDirty.on = true;
+}
+function decayTrample(dt) {
+  trDirty.t += dt;
+  if (trDirty.t < 0.1) return;
+  const dec = Math.max(1, Math.round(trDirty.t * 22));   // ~12 s to stand back up
+  trDirty.t = 0;
+  let any = false;
+  for (let o = 2; o < trData.length; o += 4) if (trData[o]) { trData[o] = Math.max(0, trData[o] - dec); any = true; }
+  if (any || trDirty.on) { trTex.needsUpdate = true; trDirty.on = false; }
+}
+
 // strokes: grass, flowers and foliage – raw thin lines (alpha 0 = no ASCII)
 function strokeMaterial(sway, push) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...shared, uSway: { value: sway }, uPush: { value: push } },
+    uniforms: { ...shared, uSway: { value: sway }, uPush: { value: push }, uTrample: { value: trTex } },
     vertexShader: /* glsl */`
       attribute vec4 acol;
       uniform float uTime, uSway, uPush, uDay;
       uniform vec3 uHero;
+      uniform sampler2D uTrample;
       varying vec3 vCol; varying float vDist;
+      float h1(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
       void main(){
         vec3 p = position;
         float w = acol.a;
-        vec2 wdir = normalize(vec2(1.0, 0.45));
-        float gust = sin(dot(p.xz, wdir) * 0.16 - uTime * 1.7) * 0.5 + 0.5;
-        gust *= sin(dot(p.xz, vec2(-0.3, 1.0)) * 0.05 + uTime * 0.4) * 0.35 + 0.65;
-        float flutter = sin(uTime * 3.3 + p.x * 1.9 + p.z * 1.4);
-        vec2 off = wdir * (gust * 0.42 + flutter * 0.07) * w * uSway;
+        float rnd = h1(floor(p.xz * 7.0));
+        // wind slowly turns over time
+        float wa = 0.4 + sin(uTime * 0.05) * 0.6;
+        vec2 wdir = vec2(cos(wa), sin(wa));
+        float wave = sin(dot(p.xz, wdir) * 0.16 - uTime * 1.6);
+        float gust = wave * 0.5 + 0.5;
+        float big = sin(dot(p.xz, vec2(-wdir.y, wdir.x)) * 0.045 + uTime * 0.35) * 0.35 + 0.65;
+        gust *= big;
+        float flutter = sin(uTime * (2.6 + rnd * 1.8) + p.x * 1.9 + p.z * 1.4 + rnd * 6.28);
+        vec2 off = wdir * (gust * 0.45 + flutter * 0.08 + 0.05) * w * uSway;
+        // hero pushes the blades aside
         vec2 d = p.xz - uHero.xz;
         float dl = length(d);
         float pushK = (1.0 - smoothstep(0.25, 1.15, dl)) * w * uPush * step(p.y - uHero.y, 1.2);
         off += d / max(dl, 1e-3) * pushK * 0.6;
+        // remembered trampling / cuts
+        vec4 tr = texture2D(uTrample, p.xz / ${TR_SIZE}.0);
+        float ts = tr.b * uPush;
+        off += (tr.rg * 2.0 - 1.0) * ts * 0.75 * w;
         p.xz += off;
-        p.y -= (length(off) * 0.45 + pushK * 0.2) * w;
+        p.y -= (length(off) * 0.45 + pushK * 0.2 + ts * 0.35) * w;
         float sh = mix(1.0, smoothstep(0.15, 0.85, length(d - vec2(0.35, 0.3))), uPush);
-        vCol = acol.rgb * (0.75 + gust * 0.55 * w) * (0.4 + 0.6 * sh) * (1.0 + uDay * 0.9);
+        // moonlight glint travelling with the gusts across the meadow
+        float glint = pow(max(wave, 0.0), 6.0) * big * w * uSway;
+        vec3 c = acol.rgb * (0.75 + gust * 0.5 * w) * (0.4 + 0.6 * sh) * (1.0 - ts * 0.35);
+        c += vec3(0.25, 0.42, 0.42) * glint * (1.0 - uDay * 0.6);
+        vCol = c * (1.0 + uDay * 0.9);
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         vDist = -mv.z;
         gl_Position = projectionMatrix * mv;
@@ -125,7 +180,7 @@ const leafMat = strokeMaterial(0.22, 0.0);
 
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5446, roughness: 0.95 });
-const rockMat = new THREE.MeshStandardMaterial({ color: 0xa2a8b4, roughness: 0.85, flatShading: true });
+const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true });
 
 const waterMat = new THREE.ShaderMaterial({
   uniforms: { ...shared, uMoon: { value: MOON.clone() }, uCam: { value: new THREE.Vector3() } },
@@ -230,6 +285,20 @@ const hemi = new THREE.HemisphereLight(0x3a5a7a, 0x050608, 0.55);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xbcd2ff, 1.9);
 scene.add(sun); scene.add(sun.target);
+const rim = new THREE.DirectionalLight(0x6fe0ff, 0.9);       // cool rim light for crisp ASCII contours
+scene.add(rim); scene.add(rim.target);
+const lanternLights = [0, 1, 2, 3].map(() => { const l = new THREE.PointLight(0xffa347, 0, 11, 1.5); scene.add(l); return l; });
+function updateLanternLights(hx, hz, t) {
+  const cand = [];
+  for (const e of chunks.values()) if (e.base && e.base.userData.lanterns) for (const v of e.base.userData.lanterns) cand.push([Math.hypot(v.x - hx, v.z - hz), v]);
+  cand.sort((a, b) => a[0] - b[0]);
+  lanternLights.forEach((l, i) => {
+    const c = cand[i];
+    if (!c || c[0] > 45) { l.intensity = 0; return; }
+    l.position.copy(c[1]);
+    l.intensity = (5.5 + Math.sin(t * 13 + i * 3) * 0.6 + Math.sin(t * 7.3 + i) * 0.5) * (1 - day * 0.85);
+  });
+}
 const heroLight = new THREE.PointLight(0xb8d4ff, 7.0, 9, 1.4);
 scene.add(heroLight);
 
@@ -265,6 +334,32 @@ const rockGeos = [0, 1, 2, 3].map((v) => {
   return g;
 });
 
+// stone lantern (toro), fallen log, glowing mushrooms
+const merge = (list) => mergeGeometries(list.map((g) => (g.index ? g.toNonIndexed() : g)));
+const lanternStone = merge([
+  new THREE.CylinderGeometry(0.32, 0.38, 0.14, 8).translate(0, 0.07, 0),
+  new THREE.CylinderGeometry(0.11, 0.13, 0.55, 8).translate(0, 0.42, 0),
+  new THREE.CylinderGeometry(0.28, 0.2, 0.1, 6).translate(0, 0.74, 0),
+  new THREE.BoxGeometry(0.06, 0.26, 0.3).translate(0.15, 0.92, 0), new THREE.BoxGeometry(0.06, 0.26, 0.3).translate(-0.15, 0.92, 0),
+  new THREE.BoxGeometry(0.3, 0.26, 0.06).translate(0, 0.92, -0.15),
+  new THREE.ConeGeometry(0.42, 0.24, 6).translate(0, 1.17, 0),
+  new THREE.SphereGeometry(0.06, 8, 6).translate(0, 1.33, 0),
+]);
+const lanternFire = new THREE.BoxGeometry(0.22, 0.2, 0.22).translate(0, 0.92, 0);
+const logGeo = merge([
+  new THREE.CylinderGeometry(0.22, 0.26, 2.6, 10).rotateZ(Math.PI / 2).translate(0, 0.2, 0),
+  new THREE.CylinderGeometry(0.05, 0.07, 0.5, 6).rotateZ(0.9).translate(0.4, 0.45, 0.1),
+  new THREE.CylinderGeometry(0.04, 0.06, 0.4, 6).rotateX(0.9).translate(-0.6, 0.35, 0.2),
+]);
+const mushStem = merge([0, 1, 2, 3, 4].map((i) => new THREE.CylinderGeometry(0.02, 0.03, 0.12 + i * 0.03, 6).translate(Math.cos(i * 2.4) * 0.18 * (i % 3), 0.06 + i * 0.015, Math.sin(i * 2.4) * 0.18 * (i % 3))));
+const mushCap = merge([0, 1, 2, 3, 4].map((i) => new THREE.SphereGeometry(0.06 + i * 0.012, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2).translate(Math.cos(i * 2.4) * 0.18 * (i % 3), 0.12 + i * 0.045, Math.sin(i * 2.4) * 0.18 * (i % 3))));
+const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9a9890, roughness: 0.95, flatShading: true });
+const fireMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.85, 0.35) });
+const logMat = new THREE.MeshStandardMaterial({ color: 0x5a4434, roughness: 1.0, flatShading: true });
+const stemMat = new THREE.MeshStandardMaterial({ color: 0xd8e0d0, roughness: 0.9 });
+const capMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 1.3, 1.2) });
+const lanterns = [];          // world positions of lantern flames (for the light pool)
+
 // =================================================================== chunks
 const chunks = new Map();   // key -> { base, grass, reqBase, reqGrass, heights, x0, z0 }
 const key = (cx, cz) => cx + ',' + cz;
@@ -293,7 +388,7 @@ function buildBase(c) {
   // trees: trunks as instances
   const T = c.trees, nt = T.length / 7;
   const broad = [], pine = [];
-  for (let i = 0; i < nt; i++) (T[i * 7 + 4] > 0.5 ? pine : broad).push(i);
+  for (let i = 0; i < nt; i++) (T[i * 7 + 4] === 1 ? pine : broad).push(i);
   for (const [list, geom] of [[broad, broadTrunk], [pine, pineTrunk]]) {
     if (!list.length) continue;
     const im = new THREE.InstancedMesh(geom, trunkMat, list.length);
@@ -319,9 +414,34 @@ function buildBase(c) {
       tmpQ.setFromAxisAngle(UP, Rk[i * 7 + 4]);
       tmpS.set(s, s, s);
       im.setMatrixAt(n, tmpM.compose(tmpP, tmpQ, tmpS));
+      const sd = Rk[i * 7 + 6] % 1;
+      im.setColorAt(n, new THREE.Color().setHSL(0.55 + sd * 0.12, 0.08 + sd * 0.1, 0.42 + sd * 0.2));
     });
     g.add(im);
   });
+  // props: lanterns (0), logs (1), mushrooms (2); bushes (3) are strokes from python
+  const P = c.props, np_ = P.length / 6, byKind = [[], [], []];
+  for (let i = 0; i < np_; i++) { const k = P[i * 6 + 3] | 0; if (k < 3) byKind[k].push(i); }
+  const inst = (geo, m, list, sc = 1, tint = null) => {
+    if (!list.length) return null;
+    const im = new THREE.InstancedMesh(geo, m, list.length);
+    list.forEach((i, n) => {
+      tmpP.set(P[i * 6], P[i * 6 + 1] - 0.02, P[i * 6 + 2]);
+      tmpQ.setFromAxisAngle(UP, P[i * 6 + 4]);
+      const s = sc * (0.8 + P[i * 6 + 5] * 0.4);
+      tmpS.set(s, s, s);
+      im.setMatrixAt(n, tmpM.compose(tmpP, tmpQ, tmpS));
+      if (tint) im.setColorAt(n, tint(i));
+    });
+    g.add(im);
+    return im;
+  };
+  inst(lanternStone, stoneMat, byKind[0]);
+  inst(lanternFire, fireMat, byKind[0]);
+  inst(logGeo, logMat, byKind[1]);
+  inst(mushStem, stemMat, byKind[2], 1.2);
+  inst(mushCap, capMat, byKind[2], 1.2, (i) => new THREE.Color().setHSL(0.45 + P[i * 6 + 5] * 0.35, 1, 0.55).multiplyScalar(1.6));
+  g.userData.lanterns = byKind[0].map((i) => new THREE.Vector3(P[i * 6], P[i * 6 + 1] + 0.92, P[i * 6 + 2]));
   // foliage strokes
   if (c.leafPos.length) {
     const lg = new THREE.BufferGeometry();
@@ -403,8 +523,27 @@ function updateChunks(px, pz) {
 }
 
 // =================================================================== heroes
-const heroes = [buildSamurai(), buildKnight()];
-heroes.forEach((h) => scene.add(h.root));
+const loadout = { weapon: [store.get('aw3_w0', 0), store.get('aw3_w1', 0)], armor: store.get('aw3_armor', 0) };
+const heroes = [buildSamurai(), buildKnight(loadout.armor)];
+heroes.forEach((h, i) => { equip(h, loadout.weapon[i]); scene.add(h.root); });
+function setArmor(a) {
+  loadout.armor = (a + ARMORS.length) % ARMORS.length; store.set('aw3_armor', loadout.armor);
+  const old = heroes[1];
+  scene.remove(old.root);
+  const k = buildKnight(loadout.armor);
+  equip(k, loadout.weapon[1]);
+  k.root.position.copy(old.root.position); k.root.rotation.copy(old.root.rotation);
+  heroes[1] = k; scene.add(k.root);
+  ghostMats[1].color.setRGB(...ARMORS[loadout.armor].slash);
+  updateLoadoutUI();
+}
+function setWeapon(heroIdx, w) {
+  const list = WEAPONS[heroIdx ? 'knight' : 'samurai'];
+  loadout.weapon[heroIdx] = (w + list.length) % list.length; store.set('aw3_w' + heroIdx, loadout.weapon[heroIdx]);
+  equip(heroes[heroIdx], loadout.weapon[heroIdx]);
+  if (gameMode === 'play' && heroIdx === state.hero) { pendingEvents.push('weapon:' + loadout.weapon[heroIdx]); toast(list[loadout.weapon[heroIdx]].name); }
+  updateLoadoutUI();
+}
 const blob = new THREE.Mesh(new THREE.CircleGeometry(0.62, 24).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
   transparent: true, depthWrite: false,
   blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -440,7 +579,7 @@ function slashMaterial(edge, core) {
   }));
 }
 const slashes = [];
-function spawnSlash(h, dir, dur) {
+function spawnSlash(h, dir, dur, reach = 2.5) {
   const m = slashMaterial(h.slashColor, h.slashCore);
   const o = new THREE.Mesh(slashGeo, m);
   const holder = new THREE.Group();
@@ -450,6 +589,7 @@ function spawnSlash(h, dir, dur) {
   // start behind-right, sweep across the front; mirrored for back-swings
   o.rotation.set(0, dir > 0 ? -Math.PI * 0.18 : Math.PI * 1.18, dir > 0 ? 0.32 : -0.32);
   if (dir < 0) o.scale.set(1, -1, 1);
+  holder.scale.setScalar(reach / 2.5);
   scene.add(holder);
   slashes.push({ holder, m, t: 0, dur: dur + 0.12 });
 }
@@ -501,7 +641,7 @@ function updateParticles(dt) {
 }
 
 // fireflies
-const FF = 70;
+const FF = 110;
 const ffGeo = new THREE.BufferGeometry();
 const ffPos = new Float32Array(FF * 3), ffSeed = new Float32Array(FF);
 for (let i = 0; i < FF; i++) ffSeed[i] = Math.random() * 100;
@@ -538,10 +678,22 @@ const ripples = [];
 function spawnRipple(x, z) {
   const m = fxBlend(new THREE.ShaderMaterial({ uniforms: { uK: { value: 1 } }, vertexShader: `void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`, fragmentShader: `uniform float uK; void main(){ gl_FragColor = vec4(vec3(0.7, 0.85, 1.0) * 1.4, uK); }` }));
   const o = new THREE.LineSegments(rippleGeo, m);
-  o.position.set(x, 0.03, z);
+  o.position.set(x, Math.max(heightAt(x, z) ?? 0, 0) + 0.04, z);
   scene.add(o);
   ripples.push({ o, m, t: 0 });
 }
+
+function shockwave(x, z) {
+  spawnRipple(x, z); spawnRipple(x, z);
+  const gy = Math.max(heightAt(x, z) ?? 0, 0);
+  for (let i = 0; i < 50; i++) {
+    const a = Math.random() * 6.283, v = 3 + Math.random() * 5;
+    emit(x, gy + 0.1, z, Math.cos(a) * v, 1 + Math.random() * 4, Math.sin(a) * v, 0.7, 0.9, 0.8, 0.6, 0.06, 9, 0.93);
+  }
+  trample(x, z, 3.2, 0, 0, 1, true);
+  shake = 0.35;
+}
+let shake = 0;
 
 // dash afterimages
 const ghostMats = heroes.map((h) => fxBlend(new THREE.MeshBasicMaterial({ color: h.kind === 'samurai' ? 0xff4048 : 0x60a8ff, opacity: 0.6 })));
@@ -557,7 +709,7 @@ function spawnGhost(h, idx) {
 // =================================================================== worker
 const worker = new Worker('js/worker.js?v=' + VERSION);
 let ready = false, inFlight = false, stepId = 0;
-const state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, vx: 0, vz: 0, time: 0 };
+const state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, reach: 2.5, weapon: 0, vx: 0, vz: 0, time: 0 };
 let pendingEvents = [];
 let gameMode = 'loading';  // loading | menu | play
 let choice = 0;
@@ -576,7 +728,7 @@ worker.onmessage = (ev) => {
     const s = m.state, now = performance.now() / 1000;
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
-    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], time: now });
+    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, time: now });
     for (const c of m.chunks) onChunk(c);
     handleCues(m.cues);
     if (gameMode === 'loading' && m.pending === 0 && [...chunks.values()].filter((e) => e.base).length >= 9) startMenu();
@@ -590,7 +742,13 @@ function handleCues(cues) {
   const h = heroes[state.hero];
   for (const c of cues.split(',')) {
     if (c === 'slash') {
-      spawnSlash(h, state.attackDir, state.attackDur);
+      spawnSlash(h, state.attackDir, state.attackDur, state.reach);
+      // the blade's wind flattens a fan of grass in front of the hero
+      for (let a = -1.2; a <= 1.2; a += 0.2) {
+        const dx = Math.sin(state.yaw + a), dz = Math.cos(state.yaw + a);
+        for (let r = 0.8; r < state.reach + 0.3; r += 0.6) trample(state.x + dx * r, state.z + dz * r, 0.6, dx, dz, 0.9, false);
+      }
+      if (h.weaponInfo && h.weaponInfo.heavy) setTimeout(() => shockwave(state.x + Math.sin(state.yaw) * 1.6, state.z + Math.cos(state.yaw) * 1.6), state.attackDur * 600);
       // sparks + cut grass flying
       const fwd = new THREE.Vector3(Math.sin(state.yaw), 0, Math.cos(state.yaw));
       for (let i = 0; i < 40; i++) {
@@ -612,7 +770,18 @@ function handleCues(cues) {
 
 // =================================================================== input
 const keys = new Set();
-const cam = { yaw: 0.84, pitch: 0.62, dist: 8.0, tx: 0, ty: 0, tz: 0, init: false };
+const CAM_MODES = [
+  { name: 'Вид сверху', pitch: 1.18, dist: 14 },
+  { name: 'Сверху-сбоку', pitch: 0.62, dist: 8.5 },
+  { name: 'Сбоку, за спиной', pitch: 0.2, dist: 5.2, follow: true },
+];
+const cam = { yaw: 0.84, pitch: 0.62, dist: 8.5, tx: 0, ty: 0, tz: 0, init: false, mode: store.get('aw3_cam', 1), lastDrag: 0 };
+cam.pitchT = CAM_MODES[cam.mode].pitch; cam.distT = CAM_MODES[cam.mode].dist;
+function setCamMode(m) {
+  cam.mode = (m + CAM_MODES.length) % CAM_MODES.length; store.set('aw3_cam', cam.mode);
+  cam.pitchT = CAM_MODES[cam.mode].pitch; cam.distT = CAM_MODES[cam.mode].dist;
+  toast(CAM_MODES[cam.mode].name);
+}
 const stick = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
 let drag = null;
 addEventListener('keydown', (e) => {
@@ -621,6 +790,8 @@ addEventListener('keydown', (e) => {
   if (gameMode === 'menu') {
     if (e.code === 'ArrowLeft' || e.code === 'KeyA') selectHero(0);
     if (e.code === 'ArrowRight' || e.code === 'KeyD') selectHero(1);
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') setWeapon(choice, loadout.weapon[choice] + 1);
+    if ((e.code === 'ArrowDown' || e.code === 'KeyS') && choice === 1) setArmor(loadout.armor + 1);
     if (e.code === 'Enter' || e.code === 'Space') startGame();
     return;
   }
@@ -628,6 +799,10 @@ addEventListener('keydown', (e) => {
   const map = { Space: 'attack', KeyJ: 'attack', ShiftLeft: 'dash', ShiftRight: 'dash', KeyK: 'dash' };
   if (map[e.code]) pendingEvents.push(map[e.code]);
   if (e.code === 'KeyT') toggleDay();
+  if (e.code === 'KeyV' || e.code === 'KeyC') setCamMode(cam.mode + 1);
+  if (/^Digit[1-4]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
+  if (e.code === 'KeyR') setWeapon(state.hero, loadout.weapon[state.hero] + 1);
+  if (e.code === 'KeyZ' && state.hero === 1) { setArmor(loadout.armor + 1); toast(ARMORS[loadout.armor].name); }
   if (e.code === 'KeyM') toggleMap();
   if (e.code === 'KeyH') $('help').classList.toggle('hide');
   if (e.code === 'KeyG') { quality = (quality + 1) % QUALITY.length; store.set('aw3_quality', quality); onResize(); toast('Качество: ' + ['высокое', 'среднее', 'низкое'][quality]); }
@@ -638,7 +813,7 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
 addEventListener('contextmenu', (e) => e.preventDefault());
-addEventListener('wheel', (e) => { cam.dist = Math.max(4.5, Math.min(26, cam.dist * (1 + Math.sign(e.deltaY) * 0.08))); }, { passive: true });
+addEventListener('wheel', (e) => { cam.distT = Math.max(3.5, Math.min(30, cam.distT * (1 + Math.sign(e.deltaY) * 0.08))); }, { passive: true });
 
 const canvas = renderer.domElement;
 canvas.addEventListener('pointerdown', (e) => {
@@ -663,7 +838,8 @@ addEventListener('pointermove', (e) => {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
     cam.yaw -= dx * 0.006;
-    cam.pitch = Math.max(0.25, Math.min(1.35, cam.pitch + dy * 0.004));
+    cam.pitchT = Math.max(0.08, Math.min(1.4, cam.pitchT + dy * 0.004));
+    cam.lastDrag = performance.now();
   }
 });
 const endPointer = (e) => {
@@ -687,6 +863,8 @@ touchBtn('bT', () => toggleDay());
 touchBtn('bM', () => toggleMap());
 touchBtn('bE', () => openMenu());
 touchBtn('bH', () => $('help').classList.toggle('hide'));
+touchBtn('bV', () => setCamMode(cam.mode + 1));
+touchBtn('bW', () => setWeapon(state.hero, loadout.weapon[state.hero] + 1));
 
 function moveInput() {
   let ix = 0, iy = 0;
@@ -725,7 +903,18 @@ function toast(s) { const el = $('toast'); el.textContent = s; el.classList.add(
 function selectHero(i) {
   choice = i;
   document.querySelectorAll('.card').forEach((c, k) => c.classList.toggle('sel', k === i));
+  updateLoadoutUI();
 }
+function updateLoadoutUI() {
+  const wl = WEAPONS[choice ? 'knight' : 'samurai'];
+  $('wName').textContent = wl[loadout.weapon[choice]].name;
+  $('aRow').style.visibility = choice ? 'visible' : 'hidden';
+  $('aName').textContent = ARMORS[loadout.armor].name;
+}
+$('wPrev').onclick = () => setWeapon(choice, loadout.weapon[choice] - 1);
+$('wNext').onclick = () => setWeapon(choice, loadout.weapon[choice] + 1);
+$('aPrev').onclick = () => setArmor(loadout.armor - 1);
+$('aNext').onclick = () => setArmor(loadout.armor + 1);
 document.querySelectorAll('.card').forEach((c, k) => c.addEventListener('click', () => { if (choice === k) startGame(); else selectHero(k); }));
 $('play').addEventListener('click', () => startGame());
 
@@ -739,7 +928,7 @@ function startMenu() {
 function openMenu() { gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
 function startGame() {
   gameMode = 'play';
-  pendingEvents.push('hero:' + choice);
+  pendingEvents.push('hero:' + choice, 'weapon:' + loadout.weapon[choice]);
   state.hero = choice;
   $('menu').classList.remove('on');
   $('hud').classList.add('on');
@@ -810,8 +999,19 @@ function frame(nowMs) {
   } else {
     const k = 1 - Math.exp(-dt * 8);
     if (!cam.init) { cam.tx = hx; cam.ty = hy; cam.tz = hz; cam.init = true; }
-    cam.tx += (hx - cam.tx) * k; cam.ty += (hy + 1.0 - cam.ty) * k; cam.tz += (hz - cam.tz) * k;
+    const mode = CAM_MODES[cam.mode];
+    const lookUp = mode.follow ? 1.35 : 1.0;
+    cam.tx += (hx - cam.tx) * k; cam.ty += (hy + lookUp - cam.ty) * k; cam.tz += (hz - cam.tz) * k;
+    // side view: swing the camera behind the hero while walking
+    if (mode.follow && state.speed > 1.0 && performance.now() - cam.lastDrag > 1500 && state.attackT < 0) {
+      const target = state.yaw + Math.PI;
+      const d = Math.atan2(Math.sin(target - cam.yaw), Math.cos(target - cam.yaw));
+      cam.yaw += d * Math.min(1, dt * 1.6);
+    }
+    const kc = 1 - Math.exp(-dt * 4);
+    cam.pitch += (cam.pitchT - cam.pitch) * kc; cam.dist += (cam.distT - cam.dist) * kc;
     placeCamera(cam.dist, cam.pitch);
+    if (shake > 0) { shake = Math.max(0, shake - dt); camera.position.x += (Math.random() - 0.5) * shake * 0.6; camera.position.y += (Math.random() - 0.5) * shake * 0.6; }
   }
   waterMat.uniforms.uCam.value.copy(camera.position);
   water.position.set(Math.round(camera.position.x / 50) * 50, 0, Math.round(camera.position.z / 50) * 50);
@@ -853,6 +1053,15 @@ function frame(nowMs) {
   if (gameMode === 'play' && state.depth > 0.05 && state.speed > 0.5 && Math.random() < dt * 10) {
     emit(hx + (Math.random() - 0.5) * 0.6, 0.05, hz + (Math.random() - 0.5) * 0.6, (Math.random() - 0.5), 1 + Math.random(), (Math.random() - 0.5), 0.5, 0.5, 0.65, 0.9, 0.035, 8, 0.98);
   }
+  if (gameMode === 'play' && state.speed > 0.6 && state.depth < 0.05) {
+    const m = Math.hypot(state.vx, state.vz) || 1;
+    trample(hx, hz, state.dash ? 1.1 : 0.7, state.vx / m, state.vz / m, state.dash ? 1 : 0.8, true);
+  }
+  decayTrample(dt);
+  updateLanternLights(hh.x, hh.z, now);
+  rim.position.set(hh.x - (camera.position.x - hh.x), hh.y + 6, hh.z - (camera.position.z - hh.z));
+  rim.target.position.copy(hh);
+  rim.intensity = 0.9 * (1 - day * 0.7);
   updateParticles(dt);
   updateFireflies(now, hh.x, hh.z, dt);
 

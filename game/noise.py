@@ -16,6 +16,8 @@ def hash2(ix, iy, seed):
 
 
 def vnoise(x, y, seed):
+    if np.size(x) == 0:
+        return np.zeros(np.shape(x), np.float32)
     xi = np.floor(x)
     yi = np.floor(y)
     xf = (x - xi).astype(np.float32)

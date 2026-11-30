@@ -46,9 +46,10 @@ function packChunk(c) {
     out.color = f32(c.get('color'));
     out.trees = f32(c.get('trees'));
     out.rocks = f32(c.get('rocks'));
+    out.props = f32(c.get('props'));
     out.leafPos = f32(c.get('leaf_pos'));
     out.leafCol = u8(c.get('leaf_col'));
-    tr.push(out.height.buffer, out.color.buffer, out.trees.buffer, out.rocks.buffer, out.leafPos.buffer, out.leafCol.buffer);
+    tr.push(out.height.buffer, out.color.buffer, out.trees.buffer, out.rocks.buffer, out.props.buffer, out.leafPos.buffer, out.leafCol.buffer);
   } else {
     out.grassPos = f32(c.get('grass_pos'));
     out.grassCol = u8(c.get('grass_col'));

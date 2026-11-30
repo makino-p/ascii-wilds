@@ -15,6 +15,11 @@ HEROES = {
     0: {"name": "samurai", "speed": 4.7, "dash": 15.0, "attack": 0.34, "reach": 2.6},
     1: {"name": "knight", "speed": 4.1, "dash": 12.5, "attack": 0.46, "reach": 3.0},
 }
+# per weapon: attack duration multiplier, reach (m), move speed multiplier
+WEAPONS = {
+    0: [(1.0, 2.5, 1.0), (1.3, 3.2, 0.95), (1.25, 3.6, 0.95), (0.8, 2.3, 1.05)],   # katana, nodachi, naginata, dual
+    1: [(1.0, 2.8, 1.0), (1.2, 2.9, 0.95), (1.45, 2.6, 0.88), (1.3, 3.8, 0.92)],   # sword, axe, hammer, halberd
+}
 
 
 class Game:
@@ -23,6 +28,7 @@ class Game:
         self.colliders = {}
         self.heights = {}
         self.hero = 0
+        self.weapon = 0
         self.x, self.z = self._spawn()
         self.y = self.height(self.x, self.z)
         self.vx = self.vz = 0.0
@@ -120,8 +126,11 @@ class Game:
                      H[j + 1, i] * (1 - fu) * fv + H[j + 1, i + 1] * fu * fv)
 
     def _register(self, cx, cz, c):
-        t, r = c["trees"], c["rocks"]
+        t, r, pr = c["trees"], c["rocks"], c["props"]
         cols = []
+        lan = pr[(pr[:, 3] == 0)] if pr.shape[0] else pr
+        if lan.shape[0]:
+            cols.append(np.stack([lan[:, 0], lan[:, 2], np.full(lan.shape[0], 0.4, np.float32)], 1))
         if t.shape[0]:
             cols.append(np.stack([t[:, 0], t[:, 2], np.full(t.shape[0], 0.55, np.float32)], 1))
         if r.shape[0]:
@@ -142,6 +151,8 @@ class Game:
             if e.startswith("hero:"):
                 self.hero = int(e[5:]) % 2
                 h = HEROES[self.hero]
+            elif e.startswith("weapon:"):
+                self.weapon = int(e[7:]) % 4
             elif e == "attack":
                 if self.attack_t < 0:
                     self._attack()
@@ -160,7 +171,8 @@ class Game:
         m = math.hypot(mx, mz)
         if m > 1.0:
             mx, mz, m = mx / m, mz / m, 1.0
-        speed = h["speed"]
+        wdur, wreach, wspeed = WEAPONS[self.hero][self.weapon]
+        speed = h["speed"] * wspeed
         if self.attack_t >= 0:
             speed *= 0.25
         ground = self.height(self.x, self.z)
@@ -202,7 +214,7 @@ class Game:
         # attack timeline
         if self.attack_t >= 0:
             self.attack_t += dt
-            if self.attack_t > h["attack"] + 0.12:
+            if self.attack_t > h["attack"] * wdur + 0.12:
                 self.attack_t = -1.0
                 if self.queued:
                     self.queued = False
@@ -211,7 +223,7 @@ class Game:
         self.cues = []
         return [self.x, self.y, self.z, self.yaw, sp, self.attack_t, self.attack_dir,
                 1.0 if self.dash_t >= 0 else 0.0, max(0.0, -ground), float(self.hero),
-                self.walk, h["attack"]], cues
+                self.walk, h["attack"] * wdur, wreach, float(self.weapon)], cues
 
     def _attack(self):
         self.attack_t = 0.0
