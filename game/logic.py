@@ -46,8 +46,8 @@ class Game:
         self.no_trees = False
         # dragon: wanders high in the sky; 'X' makes it hunt the hero
         self.rng = np.random.default_rng((self.world.seed + 99) & 0xFFFFFFFF)
-        self.dragon = {"p": np.array([self.x + 30.0, self.y + 26.0, self.z - 25.0]), "v": np.array([10.0, 0.0, 0.0]),
-                       "mode": 0, "target": None, "fire": 2.5, "orbit": 0.0, "t": 0.0}
+        self.dragon = {"p": np.array([self.x + 30.0, self.y + 16.0, self.z - 25.0]), "v": np.array([10.0, 0.0, 0.0]),
+                       "mode": 0, "target": None, "fire": 2.5, "orbit": 0.0, "t": 0.0, "parried": 0}
         self.balls = []           # light orbs: dict(id, p, v, life)
         self.ball_id = 0
         self.hp = 100.0
@@ -175,6 +175,7 @@ class Game:
                 self.no_trees = e[8:] == "1"
             elif e == "dragon":
                 self.dragon["mode"] = 1 - self.dragon["mode"]
+                self.dragon["parried"] = 0
                 self.dragon["fire"] = 2.0
                 self.cues.append("roar")
             elif e == "attack" and self.down_t < 0:
@@ -295,7 +296,7 @@ class Game:
                 self.y - floor_y, 1.0 if self.air else 0.0, self.land_t, 1.0 if sprint else 0.0,
                 self.vy, h["speed"],
                 float(d["p"][0]), float(d["p"][1]), float(d["p"][2]), float(d["v"][0]), float(d["v"][1]), float(d["v"][2]),
-                float(d["mode"]), self.hp, self.hurt_t, 1.0 if self.down_t >= 0 else 0.0], cues, balls
+                float(d["mode"]), self.hp, self.hurt_t, 1.0 if self.down_t >= 0 else 0.0, float(d["parried"])], cues, balls
 
     # ---------------------------------------------------------------- dragon
     def _update_dragon(self, dt, reach, adur):
@@ -306,8 +307,8 @@ class Game:
             # lazy random flight far above the land
             if d["target"] is None or np.linalg.norm(d["target"] - d["p"]) < 20 or d["t"] > 14:
                 a = self.rng.uniform(0, 6.283)
-                r = self.rng.uniform(25, 85)
-                d["target"] = np.array([self.x + np.cos(a) * r, self.y + self.rng.uniform(20, 38), self.z + np.sin(a) * r])
+                r = self.rng.uniform(20, 70)
+                d["target"] = np.array([self.x + np.cos(a) * r, self.y + self.rng.uniform(10, 22), self.z + np.sin(a) * r])
                 d["t"] = 0.0
             want = d["target"] - d["p"]
             want = want / (np.linalg.norm(want) + 1e-6) * 15.0
@@ -316,7 +317,7 @@ class Game:
         else:
             # hunt: circle low over the hero and breathe light orbs
             d["orbit"] += dt * 0.5
-            tgt = hc + np.array([math.cos(d["orbit"]) * 13.0, 8.5 + math.sin(d["orbit"] * 1.7) * 2.0, math.sin(d["orbit"]) * 13.0])
+            tgt = hc + np.array([math.cos(d["orbit"]) * 12.0, 6.0 + math.sin(d["orbit"] * 1.7) * 1.5, math.sin(d["orbit"]) * 12.0])
             want = (tgt - d["p"]) * 1.4
             sp = np.linalg.norm(want)
             if sp > 22.0:
@@ -345,6 +346,12 @@ class Game:
                 fl = float(np.linalg.norm(flat))
                 if fl < 0.4 or float(flat @ fwd) / fl > -0.1:
                     self.cues.append("parry:%.2f:%.2f:%.2f" % tuple(b["p"]))
+                    d["parried"] += 1
+                    if d["mode"] == 1 and d["parried"] >= 10:
+                        # beaten back: the dragon gives up and returns to the sky
+                        d["mode"] = 0
+                        d["target"] = None
+                        self.cues.append("retreat")
                     continue
             if dist < 0.9 and self.down_t < 0:
                 self.hp -= 20.0

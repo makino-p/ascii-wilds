@@ -73,6 +73,9 @@
     background: radial-gradient(ellipse at center, rgba(255,40,20,0) 45%, rgba(255,40,20,.55) 100%); }
   #hurt.on { animation: hurtFlash .6s ease-out; }
   @keyframes hurtFlash { from { opacity: 1; } to { opacity: 0; } }
+  #parry { position: fixed; left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 6;
+    font-size: 12px; letter-spacing: .3em; color: #ffd08a; text-shadow: 0 0 10px rgba(255,150,60,.8); display: none; pointer-events: none; }
+  #parry.on { display: block; }
   #help { position: absolute; right: 12px; bottom: 12px; font-size: 11px; line-height: 1.6; color: #a9cfc1;
     border: 1px solid var(--line); background: rgba(3, 8, 9, .6); padding: 8px 12px; white-space: pre; }
   #help.hide { display: none; }
@@ -141,7 +144,7 @@
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
 Shift — бег (×2)             Пробел — прыжок, Shift+Пробел — прыжок ×2
 Правая кнопка / J — удар     K — рывок     V — вид камеры   колесо — зум
-X — дракон атакует / улетает (удар по сгустку света отбивает его)
+X — дракон атакует / улетает (отбейте 10 сгустков света — и он отступит)
 1–4 или R — оружие          Z — доспехи рыцаря
 T — день (солнце) / ночь (луна)   N — звук   M — карта
 G — качество   F — экран    Esc — курсор, ещё раз — меню</div>
@@ -150,6 +153,7 @@ G — качество   F — экран    Esc — курсор, ещё раз
 <div id="map"><div><canvas id="mapc"></canvas></div></div>
 <div id="toast"></div>
 <div id="hurt"></div>
+<div id="parry"></div>
 
 <div id="touch">
   <div id="stick"><i></i></div>

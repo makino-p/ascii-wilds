@@ -9,9 +9,10 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { AsciiPass, makeAtlas } from './ascii.js';
 import { Sound } from './audio.js';
 import { Dragon } from './dragon.js';
+import { Clouds } from './clouds.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -22,9 +23,9 @@ const sound = new Sound();
 window.AW = { sound };
 // quality presets – 'low' drops trees and wind completely (for weak integrated GPUs)
 const QUALITY = [
-  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, fireflies: 110 },
-  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, fireflies: 70 },
-  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, fireflies: 35 },
+  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, fireflies: 110, clouds: 22 },
+  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, fireflies: 70, clouds: 16 },
+  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, fireflies: 35, clouds: 10 },
 ];
 const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -623,6 +624,7 @@ scene.add(blob);
 
 // =================================================================== dragon + light orbs
 const dragon = new Dragon(scene);
+const clouds = new Clouds(scene, 22);
 const orbs = new Map();     // id -> { p, target }
 const OMAX = 24, OB = 10;
 const orbGeo = new THREE.BufferGeometry();
@@ -871,7 +873,7 @@ worker.onmessage = (ev) => {
     const s = m.state, now = performance.now() / 1000;
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
-    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, time: now });
+    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, parried: s[30], time: now });
     dragonState.p.set(s[20], s[21], s[22]); dragonState.v.set(s[23], s[24], s[25]); dragonState.mode = s[26];
     if (m.balls) syncOrbs(m.balls);
     for (const c of m.chunks) onChunk(c);
@@ -909,12 +911,12 @@ function handleCues(cues) {
       }
       for (let i = 0; i < 14; i++) emit(state.x + fwd.x * 1.4, state.y + 1.1, state.z + fwd.z * 1.4, (Math.random() - 0.5) * 6, Math.random() * 4, (Math.random() - 0.5) * 6, 0.35, h.slashColor.r * 3, h.slashColor.g * 3, h.slashColor.b * 3, 0.05, 4, 0.9);
     } else if (c === 'roar') {
-      sound.play('roar', 0.9, 0.55);
+      // no voice: a deep rush of air as the dragon turns
+      sound.play('swoosh', 0.8, 0.38); sound.play('orb', 0.3, 0.45, 0.15);
       toast(dragonState.mode ? 'Дракон уходит в небо' : 'Дракон атакует!');
     } else if (c.startsWith('fire:')) {
       dragon.breath = 0.5;
       sound.play('orb', 0.75, 0.8);
-      if (Math.random() < 0.4) sound.play('roar', 0.35, 0.7);
     } else if (c.startsWith('boom:')) {
       const [x, y, z] = c.slice(5).split(':').map(Number);
       burst(x, y + 0.2, z, 40, 2.4, 1.1, 0.3, 6);
@@ -933,10 +935,13 @@ function handleCues(cues) {
       sound.play('hurt', 0.9, state.hero ? 0.9 : 1.05); sound.play('blast', 0.6, 1.2);
       $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on');
       shake = 0.4;
+    } else if (c === 'retreat') {
+      toast('Дракон отступил в облака');
+      sound.play('swoosh', 0.9, 0.35); sound.play('orb', 0.4, 0.6, 0.2);
     } else if (c === 'down') {
       toast('Повержен…');
     } else if (c === 'revive') {
-      toast('Снова в строю'); sound.play('roar', 0.5, 0.5);
+      toast('Снова в строю');
     } else if (c === 'jump' || c === 'jump2') {
       sound.play(state.hero ? 'gear' : 'cloth', 0.5, 1.1);
       sound.play('whoosh_s', c === 'jump2' ? 0.45 : 0.25, 0.7);
@@ -1311,6 +1316,10 @@ function frame(nowMs) {
   rim.intensity = 0.9 * (1 - day * 0.7);
   if (QUALITY[quality].trees || true) dragon.update(dragonState.p, dragonState.v, dt, now, heightAt);
   updateOrbs(dt, now);
+  { const wa = 0.4 + Math.sin(now * 0.05) * 0.6; clouds.update(dt, hh.x, hh.y, hh.z, Math.cos(wa) * 1.6, Math.sin(wa) * 1.6, day, QUALITY[quality].clouds); }
+  const hunting = dragonState.mode > 0.5 && gameMode === 'play';
+  $('parry').classList.toggle('on', hunting);
+  if (hunting) $('parry').textContent = `отбито ${state.parried | 0} / 10`;
   $('hpbar').style.width = (state.hp ?? 100) + '%';
   $('hp').classList.toggle('low', (state.hp ?? 100) < 35);
   updatePetals(hh.x, hh.z, dt);
