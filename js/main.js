@@ -796,6 +796,7 @@ const worker = new Worker('js/worker.js?v=' + VERSION);
 let ready = false, inFlight = false, stepId = 0;
 const state = window.AW.state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, reach: 2.5, weapon: 0, jumpH: 0, air: false, landT: 9, sprint: false, vy: 0, landV: 0, vx: 0, vz: 0, vyS: 0, time: 0 };
 let pendingEvents = [];
+window.AW.ev = (e) => pendingEvents.push(e);
 let gameMode = 'loading';  // loading | menu | play
 let choice = 0;
 worker.onerror = (e) => fail(e.message || 'worker error');
