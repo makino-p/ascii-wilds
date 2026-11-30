@@ -4,6 +4,8 @@
 
 **Играть:** https://makino-p.github.io/ascii-wilds/
 
+![Ночь, вид сбоку: удар мечом, луна и звёзды](docs/night_side.png)
+![День: солнце, удар у реки](docs/day.png)
 ![Вид сбоку](docs/side.png)
 ![Самурай ночью, удар нагинатой](docs/night.png)
 ![Выбор героя](docs/menu.png)
