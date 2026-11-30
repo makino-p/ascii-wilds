@@ -99,12 +99,16 @@ class World:
         col = np.where(under, np.array([0.03, 0.04, 0.05], np.float32), col)
         rockness = np.clip(smoothstep(0.55, 0.95, slope) + smoothstep(13.0, 17.0, H), 0, 1)[..., None]
         # rock strata: bands of slate, warm sandstone and blue-grey that follow height
-        band = np.sin(H * 1.1 + fbm(X / 45.0, Z / 45.0, self.seed + 42, 2) * 9.0)
-        slate = np.array([0.26, 0.28, 0.34], np.float32)
-        sandst = np.array([0.46, 0.37, 0.28], np.float32)
-        bluegr = np.array([0.40, 0.44, 0.52], np.float32)
+        warp = fbm(X / 45.0, Z / 45.0, self.seed + 42, 3)
+        band = np.sin(H * 0.5 + warp * 7.0 + np.sin(X * 0.11) * 0.6)
+        slate = np.array([0.28, 0.30, 0.36], np.float32)
+        sandst = np.array([0.44, 0.37, 0.30], np.float32)
+        bluegr = np.array([0.38, 0.42, 0.50], np.float32)
         kb = ((band + 1) * 0.5)[..., None]
-        rockc = np.where(kb > 0.62, sandst, np.where(kb < 0.3, slate, bluegr)).astype(np.float32)
+        # soft blends between layers instead of hard stripes
+        rockc = slate * (1 - smoothstep(0.2, 0.5, kb)) + bluegr * (smoothstep(0.2, 0.5, kb) - smoothstep(0.55, 0.85, kb)) \
+            + sandst * smoothstep(0.55, 0.85, kb)
+        rockc = rockc.astype(np.float32)
         rockc = rockc * (0.65 + 0.55 * r[..., None])
         col = col * (1 - rockness) + rockc * rockness
         snow = smoothstep(26.0, 33.0, H + r * 3.0)[..., None] * (1 - smoothstep(0.75, 1.3, slope))[..., None]
