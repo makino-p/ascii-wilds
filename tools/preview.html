@@ -1,0 +1,37 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Hero preview</title>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
+<style>html,body{margin:0;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { AsciiShader, makeAtlas } from '../js/ascii.js';
+import { buildSamurai, buildKnight, animate } from '../js/heroes.js';
+const q = new URLSearchParams(location.search);
+const ascii = q.get('ascii') !== '0';
+const r = new THREE.WebGLRenderer(); r.setClearColor(0, 0); r.setSize(innerWidth, innerHeight); document.body.appendChild(r.domElement);
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 100);
+const yaw = +(q.get('yaw') || 0.5);
+cam.position.set(Math.sin(yaw) * 4.2, 2.2, Math.cos(yaw) * 4.2); cam.lookAt(0, 0.95, 0);
+scene.add(new THREE.HemisphereLight(0x3a5a7a, 0x050608, 0.55));
+const d = new THREE.DirectionalLight(0xbcd2ff, 1.9); d.position.set(-4.5, 8, -4); scene.add(d);
+const p = new THREE.PointLight(0xb8d4ff, 7, 9, 1.4); p.position.set(cam.position.x * 0.25, 2.4, cam.position.z * 0.25); scene.add(p);
+const g = new THREE.Mesh(new THREE.CircleGeometry(3, 32).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x0e1a16 })); scene.add(g);
+const heroes = [buildSamurai(), buildKnight()];
+heroes[0].root.position.x = -0.7; heroes[1].root.position.x = 0.7;
+heroes.forEach(h => scene.add(h.root));
+const comp = new EffectComposer(r, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 }));
+comp.addPass(new RenderPass(scene, cam));
+const ap = new ShaderPass(AsciiShader);
+if (ascii) comp.addPass(ap);
+comp.addPass(new OutputPass());
+const cw = +(q.get('cw') || 5), ch = Math.round(cw * 1.8);
+ap.uniforms.uRes.value.set(innerWidth, innerHeight); ap.uniforms.uCell.value.set(cw, ch); ap.uniforms.tGlyph.value = makeAtlas(cw, ch);
+const t = +(q.get('t') || -1), walk = +(q.get('walk') || 0);
+heroes.forEach((h, i) => animate(h, { speed: walk ? 4 : 0, walk: walk, attackT: t, attackDur: 0.4, attackDir: 1, dash: 0 }, 1.0));
+comp.render();
+window.DONE = true;
+</script></body></html>

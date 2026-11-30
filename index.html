@@ -5,48 +5,117 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#05090a">
 <title>ASCII Wilds</title>
-<meta name="description" content="Открытый мир из ASCII-символов: самурай или рыцарь, леса, горы и реки. Движок на Python (Pyodide + numpy) и WebGL.">
+<meta name="description" content="3D-мир из ASCII-символов: самурай или рыцарь, леса, горы и реки. Мир и логика на Python (Pyodide + numpy), рендер — three.js + ASCII-шейдер.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
 <style>
-  :root { --bg: #05090a; --fg: #bfe3d4; --dim: #5d7c72; --accent: #e8484f; }
+  :root { --bg: #04080a; --fg: #cfeee2; --dim: #5d7c72; --line: rgba(140, 220, 190, .28); }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
     font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; overflow: hidden;
     touch-action: none; user-select: none; -webkit-user-select: none; }
-  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
-  canvas { display: block; image-rendering: pixelated; }
+  #stage, #stage canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
+  .logo { margin: 0; color: #8fe0be; font-size: clamp(5px, 1.45vw, 13px); line-height: 1.12;
+    text-shadow: 0 0 10px rgba(120, 230, 190, .55); white-space: pre; }
   #loader { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
-    justify-content: center; gap: 18px; background: var(--bg); z-index: 10; padding: 16px; text-align: center; }
-  #loader pre { margin: 0; color: #7fd1b0; font-size: clamp(6px, 1.6vw, 13px); line-height: 1.15;
-    text-shadow: 0 0 8px rgba(120, 220, 180, .55); }
-  #status { color: var(--dim); font-size: 13px; letter-spacing: .08em; }
+    justify-content: center; gap: 18px; background: var(--bg); z-index: 20; padding: 16px; text-align: center; }
+  #status { color: var(--dim); font-size: 13px; letter-spacing: .06em; }
   #bar { width: min(320px, 80vw); height: 2px; background: #10201b; }
-  #bar i { display: block; height: 100%; width: 0; background: #7fd1b0; box-shadow: 0 0 8px #7fd1b0; transition: width .3s; }
+  #bar i { display: block; height: 100%; width: 0; background: #8fe0be; box-shadow: 0 0 8px #8fe0be; transition: width .3s; }
   #err { color: #ff8a80; font-size: 13px; max-width: 640px; white-space: pre-wrap; }
-  #fps { position: fixed; right: 8px; top: 4px; font-size: 11px; color: #4e6a60; z-index: 5; pointer-events: none; }
-  body.touch #fps { top: auto; bottom: 4px; left: 8px; right: auto; }
+  /* menu */
+  #menu { position: fixed; inset: 0; z-index: 10; display: none; flex-direction: column; align-items: center;
+    justify-content: space-between; padding: max(18px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, rgba(2,5,7,.75), rgba(2,5,7,0) 30%, rgba(2,5,7,0) 62%, rgba(2,5,7,.85)); }
+  #menu.on { display: flex; }
+  .sub { color: #7fa89a; font-size: 12px; letter-spacing: .25em; text-align: center; margin-top: 8px; }
+  .cards { display: flex; gap: 14px; width: min(760px, 100%); }
+  .card { flex: 1; border: 1px solid var(--line); background: rgba(4, 10, 12, .62); padding: 14px 16px; cursor: pointer;
+    transition: border-color .2s, box-shadow .2s, background .2s; backdrop-filter: blur(3px); min-width: 0; }
+  .card h3 { margin: 0 0 6px; font-size: 16px; letter-spacing: .2em; }
+  .card p { margin: 0; color: #8aa69c; font-size: 12px; line-height: 1.5; }
+  .card.sel { border-color: #ff5a60; box-shadow: 0 0 18px rgba(255, 80, 90, .35), inset 0 0 12px rgba(255, 80, 90, .12); background: rgba(14, 8, 10, .7); }
+  .card:nth-child(2).sel { border-color: #ffc95a; box-shadow: 0 0 18px rgba(255, 200, 90, .35), inset 0 0 12px rgba(255, 200, 90, .12); }
+  #play { margin-top: 12px; width: min(760px, 100%); padding: 12px; font: 700 14px inherit; font-family: inherit; letter-spacing: .3em;
+    color: #04080a; background: #8fe0be; border: 0; cursor: pointer; box-shadow: 0 0 18px rgba(143, 224, 190, .5); }
+  .keys { color: #5d7c72; font-size: 11px; margin-top: 8px; text-align: center; }
+  /* hud */
+  #hud { position: fixed; inset: 0; z-index: 5; pointer-events: none; display: none; }
+  #hud.on { display: block; }
+  #hud .tl { position: absolute; left: 12px; top: max(10px, env(safe-area-inset-top)); font-size: 12px; color: #a9cfc1; text-shadow: 0 0 6px #000; }
+  #hud .tl b { letter-spacing: .2em; color: #fff; }
+  #help { position: absolute; right: 12px; bottom: 12px; font-size: 11px; line-height: 1.6; color: #a9cfc1;
+    border: 1px solid var(--line); background: rgba(3, 8, 9, .6); padding: 8px 12px; white-space: pre; }
+  #help.hide { display: none; }
+  body.touch #help { bottom: auto; top: 46px; right: 12px; }
+  #fps { position: absolute; right: 12px; top: max(10px, env(safe-area-inset-top)); font-size: 11px; color: #4e6a60; }
+  body.touch #fps { top: auto; bottom: 6px; left: 12px; right: auto; }
+  #map { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 6; pointer-events: none; }
+  #map.on { display: flex; }
+  #map div { border: 1px solid var(--line); background: rgba(3, 8, 9, .8); padding: 10px; }
+  #mapc { width: min(70vw, 60vh); height: min(70vw, 60vh); image-rendering: pixelated; display: block; }
+  #toast { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 7; font-size: 14px; letter-spacing: .3em;
+    color: #fff; text-shadow: 0 0 10px #8fe0be; opacity: 0; transition: opacity .25s; pointer-events: none; }
+  #toast.on { opacity: 1; }
   /* touch controls */
-  #touch { position: fixed; inset: 0; z-index: 4; display: none; pointer-events: none; }
+  #touch { position: fixed; inset: 0; z-index: 8; display: none; pointer-events: none; }
   body.touch #touch.on { display: block; }
   .btn { position: absolute; pointer-events: auto; border-radius: 50%; display: flex; align-items: center;
     justify-content: center; color: #e9fff6; background: rgba(10, 30, 26, .45); border: 1px solid rgba(140, 220, 190, .35);
-    font: 700 15px "JetBrains Mono", monospace; backdrop-filter: blur(2px); }
-  .btn:active, .btn.down { background: rgba(120, 220, 180, .28); }
+    font: 700 15px "JetBrains Mono", monospace; }
+  .btn.down { background: rgba(120, 220, 180, .3); }
   #bAtk { width: 84px; height: 84px; right: calc(22px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); font-size: 26px; }
   #bDash { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
-  .sm { width: 40px; height: 40px; font-size: 13px; top: calc(26px + env(safe-area-inset-top)); }
+  .sm { width: 40px; height: 40px; font-size: 13px; top: calc(36px + env(safe-area-inset-top)); }
   #bT { right: 12px; } #bM { right: 58px; } #bE { right: 104px; } #bH { right: 150px; }
   #stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%;
     border: 1px solid rgba(140, 220, 190, .35); display: none; }
   #stick i { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
     border-radius: 50%; background: rgba(140, 220, 190, .35); }
+  @media (max-width: 560px) { .cards { flex-direction: column; gap: 8px; } .card { padding: 10px 12px; } }
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="c"></canvas></div>
-<div id="fps"></div>
+<div id="stage"></div>
+
+<div id="menu">
+  <div>
+<pre class="logo">    ___   _____ ______________   _       ________    ____  _____
+   /   | / ___// ____/  _/  _/  | |     / /  _/ /   / __ \/ ___/
+  / /| | \__ \/ /    / / / /    | | /| / // // /   / / / /\__ \
+ / ___ |___/ / /____/ /_/ /     | |/ |/ // // /___/ /_/ /___/ /
+/_/  |_/____/\____/___/___/     |__/|__/___/_____/_____//____/</pre>
+    <div class="sub">ОТКРЫТЫЙ МИР ИЗ СИМВОЛОВ</div>
+  </div>
+  <div style="width:100%;display:flex;flex-direction:column;align-items:center">
+    <div class="cards">
+      <div class="card"><h3>САМУРАЙ</h3><p>Соломенная шляпа-каса, кимоно и катана. Быстрые удары, длинный рывок.</p></div>
+      <div class="card"><h3>РЫЦАРЬ</h3><p>Латы, шлем с плюмажем, щит и длинный меч. Широкий тяжёлый удар.</p></div>
+    </div>
+    <button id="play">НАЧАТЬ</button>
+    <div class="keys">← → выбор · Enter — начать</div>
+  </div>
+</div>
+
+<div id="hud">
+  <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span></div>
+  <div id="fps"></div>
+  <div id="help">WASD / стрелки — идти       Q / E / мышь — камера
+Пробел / J / клик — удар    колесо — приблизить
+Shift / K — рывок           T — день / ночь
+M — карта   G — качество    F — полный экран
+Esc — сменить героя         H — скрыть подсказку</div>
+</div>
+<div id="map"><div><canvas id="mapc"></canvas></div></div>
+<div id="toast"></div>
+
 <div id="touch">
   <div id="stick"><i></i></div>
   <div class="btn" id="bAtk">⚔</div>
@@ -56,8 +125,9 @@
   <div class="btn sm" id="bE">≡</div>
   <div class="btn sm" id="bH">?</div>
 </div>
+
 <div id="loader">
-<pre>    ___   _____ ______________   _       ________    ____  _____
+<pre class="logo">    ___   _____ ______________   _       ________    ____  _____
    /   | / ___// ____/  _/  _/  | |     / /  _/ /   / __ \/ ___/
   / /| | \__ \/ /    / / / /    | | /| / // // /   / / / /\__ \
  / ___ |___/ / /____/ /_/ /     | |/ |/ // // /___/ /_/ /___/ /
@@ -66,7 +136,6 @@
   <div id="bar"><i></i></div>
   <div id="err"></div>
 </div>
-<script src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js"></script>
-<script src="js/main.js"></script>
+<script type="module" src="js/main.js"></script>
 </body>
 </html>

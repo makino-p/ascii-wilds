@@ -1,315 +1,883 @@
-// ASCII Wilds – thin browser front-end.
-// The whole game (world, animation, hero, effects, UI) is Python running in
-// Pyodide. This file only: boots Python, forwards input, and blits the two
-// character buffers produced by Python with a WebGL2 glyph shader + glow.
-'use strict';
+// ASCII Wilds – 3D renderer, world streaming, effects, input, UI.
+// World generation + hero logic run in Python (Pyodide) inside js/worker.js.
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { AsciiShader, makeAtlas } from './ascii.js';
+import { buildSamurai, buildKnight, animate } from './heroes.js';
 
-const VERSION = '1.0.0';
-const PY_FILES = ['__init__.py', 'noise.py', 'world.py', 'text.py', 'sprites.py', 'engine.py'];
-const ASP = 1.75;
-const QUALITY = [9000, 15000, 22000, 32000];
-
+const VERSION = '2.0.0';
+const CHUNK = 32;
+const BASE_R = 4;            // chunks of terrain/trees around the hero
+const GRASS_DIST = 46;       // metres: grass chunks closer than this
+const MOON = new THREE.Vector3(-0.45, 0.80, -0.40).normalize();
+const QUALITY = [
+  { cell: [4, 7], grass: 1.0, dpr: 2 },
+  { cell: [5, 9], grass: 0.85, dpr: 1.5 },
+  { cell: [7, 12], grass: 0.55, dpr: 1 },
+];
 const $ = (id) => document.getElementById(id);
-const statusEl = $('status'), barEl = $('bar').firstElementChild;
-const setStatus = (s, p) => { statusEl.textContent = s; if (p != null) barEl.style.width = (p * 100) + '%'; };
-const fail = (e) => { console.error(e); $('err').textContent = 'Ошибка: ' + (e && e.message ? e.message : e); };
-
-let py, game, stepFn, ATLAS;
-let gl, prog, texFg, texBg, texAtlas, uni = {};
-let cols = 0, rows = 0, cellW = 8, cellH = 14, dpr = 1;
-let quality = Number(localStorageGet('aw_quality') ?? 2);
-let fgProxy = null, bgProxy = null;
-
-function localStorageGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
-
-// ------------------------------------------------------------------ boot
-async function boot() {
-  try {
-    setStatus('загрузка Python (Pyodide)…', 0.1);
-    py = await loadPyodide();
-    setStatus('загрузка numpy…', 0.45);
-    await py.loadPackage('numpy');
-    setStatus('загрузка движка игры…', 0.7);
-    py.FS.mkdirTree('/home/pyodide/game');
-    await Promise.all(PY_FILES.map(async (f) => {
-      const r = await fetch('game/' + f + '?v=' + VERSION);
-      if (!r.ok) throw new Error('не найден game/' + f);
-      py.FS.writeFile('/home/pyodide/game/' + f, await r.text());
-    }));
-    setStatus('генерация мира…', 0.85);
-    await document.fonts.load('700 20px "JetBrains Mono"').catch(() => {});
-    await new Promise((r) => setTimeout(r, 30));
-    py.runPython('import sys\nif "/home/pyodide" not in sys.path: sys.path.insert(0, "/home/pyodide")');
-    const engine = py.pyimport('game.engine');
-    ATLAS = py.pyimport('game.text').ATLAS;
-    const seed = Number(new URLSearchParams(location.search).get('seed')) || 1337;
-    game = engine.Game(seed);
-    game.touch = isTouch;
-    stepFn = game.step;
-    initGL();
-    onResize();
-    setStatus('готово', 1);
-    $('loader').style.display = 'none';
-    requestAnimationFrame(frame);
-  } catch (e) { fail(e); }
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+if (isTouch) {
+  document.body.classList.add('touch');
+  $('help').textContent = 'левая половина — джойстик\nправая — повернуть камеру\n⚔ удар   » рывок   ☾ день/ночь\nM карта   ≡ герой   ? скрыть';
+  document.querySelector('.keys').textContent = 'нажмите на карточку, затем «Начать»';
 }
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
+};
+let quality = store.get('aw3_quality', isTouch ? 2 : 1);
 
-// ------------------------------------------------------------------ WebGL
-const VS = `#version 300 es
-in vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
-const FS = `#version 300 es
-precision highp float;
-uniform sampler2D uFg, uBg, uAtlas;
-uniform vec2 uGrid, uCell, uRes;
-uniform float uTime;
-out vec4 o;
-float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-void main(){
-  vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-  vec2 cf = p / uCell;
-  ivec2 c = ivec2(floor(cf));
-  vec4 fg = texelFetch(uFg, c, 0);
-  vec4 bg = texelFetch(uBg, c, 0);
-  int g = int(fg.a * 255.0 + 0.5);
-  vec2 l = fract(cf);
-  vec2 auv = (vec2(float(g % 16), float(g / 16)) + l) / 16.0;
-  float a = texture(uAtlas, auv).a;
-  vec3 col = mix(bg.rgb, fg.rgb, a);
-  // glow from emissive cells (bilinear taps on the cell textures)
-  vec2 uv = cf / uGrid;
-  vec2 px = 1.0 / uGrid;
-  vec3 glow = vec3(0.0);
-  for (int i = 0; i < 8; i++) {
-    float an = float(i) * 0.7853982 + 0.39;
-    vec2 d = vec2(cos(an), sin(an) / ${ASP.toFixed(2)});
-    vec2 o1 = uv + d * px * 1.3;
-    vec2 o2 = uv + d * px * 3.2;
-    vec2 o3 = uv + d * px * 6.0;
-    glow += texture(uFg, o1).rgb * texture(uBg, o1).a * 0.55;
-    glow += texture(uFg, o2).rgb * texture(uBg, o2).a * 0.30;
-    glow += texture(uFg, o3).rgb * texture(uBg, o3).a * 0.15;
-  }
-  glow += texture(uFg, uv).rgb * texture(uBg, uv).a * 0.8;
-  col += glow * 0.16;
-  // vignette + faint grain
-  vec2 q = gl_FragCoord.xy / uRes - 0.5;
-  col *= 1.0 - 0.55 * dot(q, q) * 1.6;
-  col += (hash(gl_FragCoord.xy + fract(uTime) * 91.0) - 0.5) * 0.018;
-  o = vec4(col, 1.0);
-}`;
+const setStatus = (s, p) => { $('status').textContent = s; if (p != null) $('bar').firstElementChild.style.width = (p * 100) + '%'; };
+const fail = (e) => { console.error(e); $('err').textContent = 'Ошибка: ' + (e && e.message ? e.message : e); $('loader').style.display = 'flex'; };
 
-function initGL() {
-  const canvas = $('c');
-  gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
-  if (!gl) throw new Error('WebGL2 не поддерживается этим браузером');
-  const sh = (type, src) => {
-    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-    return s;
-  };
-  prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  gl.useProgram(prog);
-  const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, 'p');
-  gl.enableVertexAttribArray(loc);
-  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  for (const n of ['uFg', 'uBg', 'uAtlas', 'uGrid', 'uCell', 'uRes', 'uTime']) uni[n] = gl.getUniformLocation(prog, n);
-  const mk = (filter) => {
-    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    return t;
-  };
-  texFg = mk(gl.LINEAR); texBg = mk(gl.LINEAR); texAtlas = mk(gl.NEAREST);
-  gl.uniform1i(uni.uFg, 0); gl.uniform1i(uni.uBg, 1); gl.uniform1i(uni.uAtlas, 2);
-}
+// =================================================================== renderer
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setClearColor(0x000000, 0);
+$('stage').appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x03060a, 0.018);
+const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 900);
 
-function buildAtlas(cw, ch) {
-  const cv = document.createElement('canvas');
-  cv.width = cw * 16; cv.height = ch * 16;
-  const x = cv.getContext('2d');
-  x.clearRect(0, 0, cv.width, cv.height);
-  x.fillStyle = '#fff';
-  x.textAlign = 'center';
-  x.textBaseline = 'middle';
-  x.font = `700 ${Math.round(ch * 0.8)}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
-  for (let i = 0; i < 256; i++) {
-    const c = ATLAS[i];
-    if (!c || c === ' ') continue;
-    const gx = (i % 16) * cw, gy = Math.floor(i / 16) * ch;
-    x.save();
-    x.beginPath(); x.rect(gx, gy, cw, ch); x.clip();
-    const w = x.measureText(c).width;
-    const sx = w > cw ? cw / w : 1;                         // squeeze wide glyphs into the cell
-    x.translate(gx + cw / 2, gy + ch / 2 + ch * 0.04);
-    x.scale(sx, 1);
-    x.fillText(c, 0, 0);
-    x.restore();
-  }
-  gl.activeTexture(gl.TEXTURE2);
-  gl.bindTexture(gl.TEXTURE_2D, texAtlas);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-}
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+const asciiPass = new ShaderPass(AsciiShader);
+composer.addPass(asciiPass);
+const bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.5, 0.4, 0.7);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
 
 function onResize() {
-  if (!game) return;
-  dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const W = window.innerWidth, H = window.innerHeight;
-  const budget = QUALITY[quality] * (W < 700 ? 0.6 : 1);
-  cellW = Math.max(5, Math.min(14, Math.ceil(Math.sqrt(W * H / ASP / budget))));
-  cellH = Math.round(cellW * ASP);
-  cols = Math.floor(W / cellW);
-  rows = Math.floor(H / cellH);
-  const cw = Math.max(1, Math.round(cellW * dpr)), ch = Math.max(1, Math.round(cellH * dpr));
-  const canvas = $('c');
-  canvas.width = cols * cw; canvas.height = rows * ch;
-  canvas.style.width = (cols * cw / dpr) + 'px';
-  canvas.style.height = (rows * ch / dpr) + 'px';
-  game.resize(cols, rows);
-  refreshProxies();
-  buildAtlas(cw, ch);
-  gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.uniform2f(uni.uGrid, cols, rows);
-  gl.uniform2f(uni.uCell, cw, ch);
-  gl.uniform2f(uni.uRes, canvas.width, canvas.height);
-  for (const [unit, t] of [[gl.TEXTURE0, texFg], [gl.TEXTURE1, texBg]]) {
-    gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  }
+  const q = QUALITY[quality];
+  const dpr = Math.min(window.devicePixelRatio || 1, q.dpr);
+  const W = innerWidth, H = innerHeight;
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(W, H);
+  composer.setPixelRatio(dpr);
+  composer.setSize(W, H);
+  camera.aspect = W / H;
+  camera.updateProjectionMatrix();
+  const cw = Math.max(3, Math.round(q.cell[0] * dpr)), ch = Math.max(5, Math.round(q.cell[1] * dpr));
+  const u = asciiPass.uniforms;
+  u.uRes.value.set(Math.round(W * dpr), Math.round(H * dpr));
+  u.uCell.value.set(cw, ch);
+  if (u.tGlyph.value) u.tGlyph.value.dispose();
+  u.tGlyph.value = makeAtlas(cw, ch);
+  for (const c of chunks.values()) if (c.grass) setGrassRange(c.grass);
 }
+addEventListener('resize', () => { clearTimeout(onResize.t); onResize.t = setTimeout(onResize, 100); });
 
-function refreshProxies() {
-  if (fgProxy) fgProxy.destroy();
-  if (bgProxy) bgProxy.destroy();
-  fgProxy = game.out_fg;
-  bgProxy = game.out_bg;
-}
-
-function upload(unit, tex, proxy) {
-  const b = proxy.getBuffer('u8');
-  try {
-    gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, b.data);
-  } finally { b.release(); }
-}
-
-// ------------------------------------------------------------------ input
-const keys = new Set();
-let events = [];
-const stick = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
-const KEYEV = {
-  Space: 'attack', KeyJ: 'attack', ShiftLeft: 'dash', ShiftRight: 'dash', KeyK: 'dash',
-  KeyT: 't', KeyM: 'm', KeyH: 'h', Escape: 'esc', Enter: 'enter', NumpadEnter: 'enter',
-  ArrowLeft: 'left', ArrowRight: 'right', KeyA: 'a', KeyD: 'd',
+// =================================================================== materials
+const shared = {
+  uTime: { value: 0 },
+  uHero: { value: new THREE.Vector3() },
+  uFogColor: { value: new THREE.Color(0x03060a) },
+  uFogDensity: { value: 0.018 },
+  uDay: { value: 0 },
 };
-addEventListener('keydown', (e) => {
-  if (e.code === 'KeyQ' && !e.repeat) {
-    quality = (quality + 1) % QUALITY.length; localStorageSet('aw_quality', quality); onResize();
+const fogGLSL = /* glsl */`
+  uniform vec3 uFogColor; uniform float uFogDensity;
+  vec3 applyFog(vec3 c, float d){ float f = 1.0 - exp(-uFogDensity * uFogDensity * d * d); return mix(c, uFogColor, clamp(f, 0.0, 1.0)); }`;
+
+// strokes: grass, flowers and foliage – raw thin lines (alpha 0 = no ASCII)
+function strokeMaterial(sway, push) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...shared, uSway: { value: sway }, uPush: { value: push } },
+    vertexShader: /* glsl */`
+      attribute vec4 acol;
+      uniform float uTime, uSway, uPush, uDay;
+      uniform vec3 uHero;
+      varying vec3 vCol; varying float vDist;
+      void main(){
+        vec3 p = position;
+        float w = acol.a;
+        vec2 wdir = normalize(vec2(1.0, 0.45));
+        float gust = sin(dot(p.xz, wdir) * 0.16 - uTime * 1.7) * 0.5 + 0.5;
+        gust *= sin(dot(p.xz, vec2(-0.3, 1.0)) * 0.05 + uTime * 0.4) * 0.35 + 0.65;
+        float flutter = sin(uTime * 3.3 + p.x * 1.9 + p.z * 1.4);
+        vec2 off = wdir * (gust * 0.42 + flutter * 0.07) * w * uSway;
+        vec2 d = p.xz - uHero.xz;
+        float dl = length(d);
+        float pushK = (1.0 - smoothstep(0.25, 1.15, dl)) * w * uPush * step(p.y - uHero.y, 1.2);
+        off += d / max(dl, 1e-3) * pushK * 0.6;
+        p.xz += off;
+        p.y -= (length(off) * 0.45 + pushK * 0.2) * w;
+        float sh = mix(1.0, smoothstep(0.15, 0.85, length(d - vec2(0.35, 0.3))), uPush);
+        vCol = acol.rgb * (0.75 + gust * 0.55 * w) * (0.4 + 0.6 * sh) * (1.0 + uDay * 0.9);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vDist = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      ${fogGLSL}
+      varying vec3 vCol; varying float vDist;
+      void main(){ gl_FragColor = vec4(applyFog(vCol, vDist), 0.0); }`,
+  });
+}
+const grassMat = strokeMaterial(1.0, 1.0);
+const leafMat = strokeMaterial(0.22, 0.0);
+
+const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5446, roughness: 0.95 });
+const rockMat = new THREE.MeshStandardMaterial({ color: 0xa2a8b4, roughness: 0.85, flatShading: true });
+
+const waterMat = new THREE.ShaderMaterial({
+  uniforms: { ...shared, uMoon: { value: MOON.clone() }, uCam: { value: new THREE.Vector3() } },
+  vertexShader: /* glsl */`
+    varying vec3 vW; varying float vDist;
+    void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 mv = viewMatrix * w; vDist = -mv.z; gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: /* glsl */`
+    ${fogGLSL}
+    uniform float uTime, uDay; uniform vec3 uMoon, uCam;
+    varying vec3 vW; varying float vDist;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+      return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
+    void main(){
+      vec2 p = vW.xz;
+      float n1 = sin(p.x * 0.9 + uTime * 1.3) * cos(p.y * 0.7 - uTime * 0.9);
+      float n2 = noise(p * 1.7 + vec2(uTime * 0.7, uTime * 0.3)) - 0.5;
+      vec3 N = normalize(vec3(n1 * 0.05 + n2 * 0.12, 1.0, n2 * 0.1));
+      vec3 V = normalize(vW - uCam);
+      vec3 R = reflect(V, N);
+      float m = dot(R, uMoon);
+      float crater = 0.65 + 0.35 * noise(R.xz * 160.0);
+      float disc = smoothstep(0.9955, 0.997, m) * crater;
+      float halo = pow(max(m, 0.0), 300.0) * 0.5 + pow(max(m, 0.0), 30.0) * 0.06;
+      // flowing sparkles / foam glyphs
+      vec2 q = p * 2.2 + vec2(uTime * 0.55, uTime * 0.25);
+      vec2 cell = floor(q);
+      float h = hash(cell);
+      float tw = fract(h * 13.7 + uTime * 0.45);
+      float spark = step(0.90, h) * smoothstep(0.0, 0.25, tw) * smoothstep(1.0, 0.55, tw);
+      float rip = smoothstep(0.15, 0.45, n2 + n1 * 0.2);
+      vec3 col = mix(vec3(0.010, 0.020, 0.040), vec3(0.08, 0.16, 0.22), uDay);
+      col += vec3(0.05, 0.08, 0.12) * rip;
+      col += vec3(0.75, 0.85, 1.0) * spark * (0.8 - uDay * 0.3);
+      vec3 mc = mix(vec3(0.85, 0.9, 1.0), vec3(1.0, 0.92, 0.7), uDay);
+      col += mc * (disc * 1.4 + halo);
+      gl_FragColor = vec4(applyFog(col, vDist), 0.5);
+    }`,
+});
+const water = new THREE.Mesh(new THREE.PlaneGeometry(400, 400, 1, 1).rotateX(-Math.PI / 2), waterMat);
+water.position.y = 0;
+scene.add(water);
+
+// raw additive FX material (alpha forced to 0 -> never ASCII-fied, glows via bloom)
+function fxBlend(m) {
+  m.blending = THREE.CustomBlending;
+  m.blendEquation = THREE.AddEquation;
+  m.blendSrc = THREE.SrcAlphaFactor; m.blendDst = THREE.OneFactor;
+  m.blendSrcAlpha = THREE.ZeroFactor; m.blendDstAlpha = THREE.ZeroFactor;
+  m.transparent = true; m.depthWrite = false;
+  return m;
+}
+
+// =================================================================== sky
+const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 24, 12), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { uDay: shared.uDay },
+  vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float uDay; varying vec3 vD;
+    void main(){ float h = clamp(vD.y, 0.0, 1.0);
+      vec3 n = mix(vec3(0.03, 0.05, 0.08), vec3(0.0, 0.004, 0.012), pow(h, 0.5));
+      vec3 d = mix(vec3(0.55, 0.68, 0.8), vec3(0.18, 0.36, 0.62), pow(h, 0.6));
+      gl_FragColor = vec4(mix(n, d, uDay), 0.0); }`,
+}));
+sky.renderOrder = -10;
+scene.add(sky);
+
+const stars = (() => {
+  const n = 1400, pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2;
+    const y = Math.abs(u) * 0.95 + 0.05, r = Math.sqrt(1 - y * y);
+    pos.set([Math.cos(a) * r * 480, y * 480, Math.sin(a) * r * 480], i * 3);
   }
-  if (e.code === 'KeyF' && !e.repeat) toggleFullscreen();
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const m = fxBlend(new THREE.PointsMaterial({ color: 0xcfe0ff, size: 1.6, sizeAttenuation: false, fog: false }));
+  return new THREE.Points(g, m);
+})();
+scene.add(stars);
+
+function moonTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const x = c.getContext('2d');
+  x.fillStyle = '#d9dee8'; x.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 26; i++) {
+    const r = 8 + Math.random() * 46;
+    x.fillStyle = `rgba(70,78,96,${0.25 + Math.random() * 0.35})`;
+    x.beginPath(); x.arc(Math.random() * 256, Math.random() * 256, r, 0, Math.PI * 2); x.fill();
+  }
+  for (let i = 0; i < 90; i++) {
+    const r = 2 + Math.random() * 7;
+    x.strokeStyle = 'rgba(40,44,60,0.5)';
+    x.beginPath(); x.arc(Math.random() * 256, Math.random() * 256, r, 0, Math.PI * 2); x.stroke();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const moon = new THREE.Mesh(new THREE.SphereGeometry(26, 32, 20), new THREE.MeshBasicMaterial({ map: moonTexture(), fog: false }));
+scene.add(moon);
+
+// =================================================================== lights
+const hemi = new THREE.HemisphereLight(0x3a5a7a, 0x050608, 0.55);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xbcd2ff, 1.9);
+scene.add(sun); scene.add(sun.target);
+const heroLight = new THREE.PointLight(0xb8d4ff, 7.0, 9, 1.4);
+scene.add(heroLight);
+
+// =================================================================== geometry protos
+function seededRand(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+const broadTrunk = (() => {
+  const parts = [new THREE.CylinderGeometry(0.032, 0.055, 0.78, 9).translate(0, 0.39, 0)];
+  const r = seededRand(7);
+  for (let i = 0; i < 6; i++) {
+    const len = 0.22 + r() * 0.12;
+    const g = new THREE.CylinderGeometry(0.008, 0.018, len, 6).translate(0, len / 2, 0);
+    g.rotateZ(0.7 + r() * 0.4); g.rotateY(i / 6 * Math.PI * 2 + r());
+    g.translate(0, 0.42 + r() * 0.3, 0);
+    parts.push(g);
+  }
+  for (let i = 0; i < 4; i++) {           // roots
+    const g = new THREE.ConeGeometry(0.03, 0.14, 5).rotateZ(1.25).rotateY(i * Math.PI / 2 + 0.4).translate(0, 0.02, 0);
+    parts.push(g);
+  }
+  return mergeGeometries(parts.map((g) => g.toNonIndexed()));
+})();
+const pineTrunk = new THREE.CylinderGeometry(0.008, 0.04, 1.0, 7).translate(0, 0.5, 0);
+const rockGeos = [0, 1, 2, 3].map((v) => {
+  const g = new THREE.IcosahedronGeometry(1, v % 2);
+  const p = g.attributes.position;
+  const hk = (x, y, z) => { const h = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + v * 3.1) * 43758.5453; return h - Math.floor(h); };
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const k = 0.75 + hk(+x.toFixed(3), +y.toFixed(3), +z.toFixed(3)) * 0.45;   // same jitter for shared corners
+    p.setXYZ(i, x * k * (v === 2 ? 1.4 : 1), y * k * 0.72, z * k);
+  }
+  g.computeVertexNormals();
+  return g;
+});
+
+// =================================================================== chunks
+const chunks = new Map();   // key -> { base, grass, reqBase, reqGrass, heights, x0, z0 }
+const key = (cx, cz) => cx + ',' + cz;
+const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpS = new THREE.Vector3(), tmpP = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+
+function buildBase(c) {
+  const N = CHUNK + 1, x0 = c.cx * CHUNK, z0 = c.cz * CHUNK;
+  const pos = new Float32Array(N * N * 3);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const k = j * N + i;
+    pos[k * 3] = x0 + i; pos[k * 3 + 1] = c.height[k]; pos[k * 3 + 2] = z0 + j;
+  }
+  const idx = new Uint32Array(CHUNK * CHUNK * 6);
+  let t = 0;
+  for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) {
+    const a = j * N + i, b = a + 1, d = a + N, e = d + 1;
+    idx.set([a, d, b, b, d, e], t); t += 6;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(c.color, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeVertexNormals();
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(geo, terrainMat));
+  // trees: trunks as instances
+  const T = c.trees, nt = T.length / 7;
+  const broad = [], pine = [];
+  for (let i = 0; i < nt; i++) (T[i * 7 + 4] > 0.5 ? pine : broad).push(i);
+  for (const [list, geom] of [[broad, broadTrunk], [pine, pineTrunk]]) {
+    if (!list.length) continue;
+    const im = new THREE.InstancedMesh(geom, trunkMat, list.length);
+    list.forEach((i, n) => {
+      const h = T[i * 7 + 3];
+      tmpP.set(T[i * 7], T[i * 7 + 1], T[i * 7 + 2]);
+      tmpQ.setFromAxisAngle(UP, T[i * 7 + 5]);
+      tmpS.set(h, h, h);
+      im.setMatrixAt(n, tmpM.compose(tmpP, tmpQ, tmpS));
+    });
+    g.add(im);
+  }
+  // rocks
+  const Rk = c.rocks, nr = Rk.length / 7;
+  const byVar = [[], [], [], []];
+  for (let i = 0; i < nr; i++) byVar[Rk[i * 7 + 5] | 0].push(i);
+  byVar.forEach((list, v) => {
+    if (!list.length) return;
+    const im = new THREE.InstancedMesh(rockGeos[v], rockMat, list.length);
+    list.forEach((i, n) => {
+      const s = Rk[i * 7 + 3];
+      tmpP.set(Rk[i * 7], Rk[i * 7 + 1], Rk[i * 7 + 2]);
+      tmpQ.setFromAxisAngle(UP, Rk[i * 7 + 4]);
+      tmpS.set(s, s, s);
+      im.setMatrixAt(n, tmpM.compose(tmpP, tmpQ, tmpS));
+    });
+    g.add(im);
+  });
+  // foliage strokes
+  if (c.leafPos.length) {
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.BufferAttribute(c.leafPos, 3));
+    lg.setAttribute('acol', new THREE.BufferAttribute(c.leafCol, 4, true));
+    lg.computeBoundingSphere();
+    g.add(new THREE.LineSegments(lg, leafMat));
+  }
+  scene.add(g);
+  return g;
+}
+
+function buildGrass(c) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(c.grassPos, 3));
+  geo.setAttribute('acol', new THREE.BufferAttribute(c.grassCol, 4, true));
+  geo.computeBoundingSphere();
+  const ls = new THREE.LineSegments(geo, grassMat);
+  ls.userData.count = c.grassPos.length / 3;
+  setGrassRange(ls);
+  scene.add(ls);
+  return ls;
+}
+function setGrassRange(ls) {
+  const n = Math.floor(ls.userData.count / 2 * QUALITY[quality].grass) * 2;
+  ls.geometry.setDrawRange(0, n);
+}
+
+function disposeObj(o) {
+  if (!o) return;
+  scene.remove(o);
+  o.traverse((m) => {
+    if (m.geometry && m.geometry !== broadTrunk && m.geometry !== pineTrunk && !rockGeos.includes(m.geometry)) m.geometry.dispose();
+    if (m.isInstancedMesh) m.dispose();
+  });
+}
+
+function onChunk(c) {
+  const k = key(c.cx, c.cz);
+  const e = chunks.get(k);
+  if (!e) return;
+  if (c.kind === 'base') { e.base = buildBase(c); e.heights = c.height; }
+  else { e.grass = buildGrass(c); }
+}
+
+function heightAt(x, z) {
+  const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+  const e = chunks.get(key(cx, cz));
+  if (!e || !e.heights) return null;
+  const u = x - cx * CHUNK, v = z - cz * CHUNK, N = CHUNK + 1;
+  const i = Math.min(CHUNK - 1, u | 0), j = Math.min(CHUNK - 1, v | 0), fu = u - i, fv = v - j, H = e.heights;
+  return H[j * N + i] * (1 - fu) * (1 - fv) + H[j * N + i + 1] * fu * (1 - fv) + H[(j + 1) * N + i] * (1 - fu) * fv + H[(j + 1) * N + i + 1] * fu * fv;
+}
+
+function updateChunks(px, pz) {
+  const ccx = Math.floor(px / CHUNK), ccz = Math.floor(pz / CHUNK);
+  const req = [], drop = [];
+  for (let dz = -BASE_R; dz <= BASE_R; dz++) for (let dx = -BASE_R; dx <= BASE_R; dx++) {
+    const cx = ccx + dx, cz = ccz + dz, k = key(cx, cz);
+    const nx = Math.max(cx * CHUNK, Math.min(px, cx * CHUNK + CHUNK)), nz = Math.max(cz * CHUNK, Math.min(pz, cz * CHUNK + CHUNK));
+    const dist = Math.hypot(nx - px, nz - pz);
+    if (dist > BASE_R * CHUNK) continue;
+    let e = chunks.get(k);
+    if (!e) { e = { cx, cz, base: null, grass: null, reqBase: false, reqGrass: false }; chunks.set(k, e); }
+    if (!e.reqBase) { e.reqBase = true; req.push([cx, cz, 'base', dist]); }
+    if (dist < GRASS_DIST && !e.reqGrass) { e.reqGrass = true; req.push([cx, cz, 'grass', dist + 8]); }
+  }
+  for (const [k, e] of chunks) {
+    const nx = Math.max(e.cx * CHUNK, Math.min(px, e.cx * CHUNK + CHUNK)), nz = Math.max(e.cz * CHUNK, Math.min(pz, e.cz * CHUNK + CHUNK));
+    const dist = Math.hypot(nx - px, nz - pz);
+    if (e.grass && dist > GRASS_DIST + 24) { disposeObj(e.grass); e.grass = null; e.reqGrass = false; }
+    if (dist > BASE_R * CHUNK + 40 && e.base) {
+      disposeObj(e.base); disposeObj(e.grass);
+      chunks.delete(k); drop.push([e.cx, e.cz]);
+    }
+  }
+  if (req.length) { req.sort((a, b) => a[3] - b[3]); worker.postMessage({ type: 'request', list: req.map((r) => r.slice(0, 3)) }); }
+  if (drop.length) worker.postMessage({ type: 'drop', list: drop });
+}
+
+// =================================================================== heroes
+const heroes = [buildSamurai(), buildKnight()];
+heroes.forEach((h) => scene.add(h.root));
+const blob = new THREE.Mesh(new THREE.CircleGeometry(0.62, 24).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+  blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  vertexShader: `varying vec2 vP; void main(){ vP = position.xz / 0.62; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying vec2 vP; void main(){ float d = length(vP); gl_FragColor = vec4(0.0, 0.0, 0.0, 0.75 * (1.0 - smoothstep(0.35, 1.0, d))); }`,
+}));
+scene.add(blob);
+
+// =================================================================== FX
+// slash crescent
+const slashGeo = new THREE.RingGeometry(0.55, 2.5, 48, 4, 0, Math.PI * 1.35).rotateX(-Math.PI / 2);
+function slashMaterial(edge, core) {
+  return fxBlend(new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { uP: { value: 0 }, uEdge: { value: edge }, uCore: { value: core } },
+    vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform float uP; uniform vec3 uEdge, uCore; varying vec3 vP;
+      void main(){
+        float ang = atan(-vP.z, vP.x); if (ang < 0.0) ang += 6.2831853;
+        float a = ang / (3.14159265 * 1.35);
+        float r = (length(vP.xz) - 0.55) / 1.95;
+        float head = uP * 1.25;
+        float tail = head - 0.55;
+        float vis = smoothstep(tail, tail + 0.25, a) * (1.0 - smoothstep(head - 0.02, head + 0.02, a));
+        float thick = smoothstep(0.35 + 0.4 * (head - a), 1.0, r) * (1.0 - smoothstep(0.96, 1.0, r));
+        float fade = 1.0 - smoothstep(0.8, 1.0, uP);
+        float k = vis * thick * fade;
+        if (k < 0.02) discard;
+        vec3 c = mix(uEdge, uCore, smoothstep(0.8, 0.97, r)) * 1.6;
+        gl_FragColor = vec4(c, k * (0.25 + 0.75 * smoothstep(0.6, 0.95, r)));
+      }`,
+  }));
+}
+const slashes = [];
+function spawnSlash(h, dir, dur) {
+  const m = slashMaterial(h.slashColor, h.slashCore);
+  const o = new THREE.Mesh(slashGeo, m);
+  const holder = new THREE.Group();
+  holder.add(o);
+  holder.position.copy(h.root.position).add(new THREE.Vector3(0, 1.05, 0));
+  holder.rotation.y = h.root.rotation.y;
+  // start behind-right, sweep across the front; mirrored for back-swings
+  o.rotation.set(0, dir > 0 ? -Math.PI * 0.18 : Math.PI * 1.18, dir > 0 ? 0.32 : -0.32);
+  if (dir < 0) o.scale.set(1, -1, 1);
+  scene.add(holder);
+  slashes.push({ holder, m, t: 0, dur: dur + 0.12 });
+}
+
+// generic particles (sparks, droplets, grass bits, leaves) – raw additive points
+const PMAX = 3000;
+const pGeo = new THREE.BufferGeometry();
+const pPos = new Float32Array(PMAX * 3), pCol = new Float32Array(PMAX * 3), pSize = new Float32Array(PMAX);
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+pGeo.setAttribute('pcol', new THREE.BufferAttribute(pCol, 3));
+pGeo.setAttribute('psize', new THREE.BufferAttribute(pSize, 1));
+const pMat = fxBlend(new THREE.ShaderMaterial({
+  vertexShader: `attribute vec3 pcol; attribute float psize; varying vec3 vC;
+    void main(){ vC = pcol; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = psize * 320.0 / max(1.0, -mv.z); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `varying vec3 vC; void main(){ float d = length(gl_PointCoord - 0.5); if (d > 0.45) discard; gl_FragColor = vec4(vC, 1.0 - smoothstep(0.25, 0.5, d)); }`,
+}));
+const points = new THREE.Points(pGeo, pMat);
+points.frustumCulled = false;
+scene.add(points);
+const parts = [];
+function emit(x, y, z, vx, vy, vz, life, r, g, b, size, grav = 9.8, drag = 0.98) {
+  if (parts.length >= PMAX) parts.shift();
+  parts.push({ x, y, z, vx, vy, vz, life, max: life, r, g, b, size, grav, drag });
+}
+function updateParticles(dt) {
+  let n = 0;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.life -= dt;
+    if (p.life <= 0) { parts.splice(i, 1); continue; }
+    p.vy -= p.grav * dt;
+    const d = Math.pow(p.drag, dt * 60);
+    p.vx *= d; p.vy *= d; p.vz *= d;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+    const gy = p.y < 0 ? 0 : null;
+    if (gy !== null && p.grav > 0) { p.life = Math.min(p.life, 0.05); }
+  }
+  for (const p of parts) {
+    const k = p.life / p.max;
+    pPos[n * 3] = p.x; pPos[n * 3 + 1] = p.y; pPos[n * 3 + 2] = p.z;
+    pCol[n * 3] = p.r * k; pCol[n * 3 + 1] = p.g * k; pCol[n * 3 + 2] = p.b * k;
+    pSize[n] = p.size * (0.5 + 0.5 * k);
+    n++;
+  }
+  pGeo.setDrawRange(0, n);
+  pGeo.attributes.position.needsUpdate = true;
+  pGeo.attributes.pcol.needsUpdate = true;
+  pGeo.attributes.psize.needsUpdate = true;
+}
+
+// fireflies
+const FF = 70;
+const ffGeo = new THREE.BufferGeometry();
+const ffPos = new Float32Array(FF * 3), ffSeed = new Float32Array(FF);
+for (let i = 0; i < FF; i++) ffSeed[i] = Math.random() * 100;
+ffGeo.setAttribute('position', new THREE.BufferAttribute(ffPos, 3));
+ffGeo.setAttribute('seed', new THREE.BufferAttribute(ffSeed, 1));
+const ffMat = fxBlend(new THREE.ShaderMaterial({
+  uniforms: { uTime: shared.uTime, uDay: shared.uDay },
+  vertexShader: `attribute float seed; uniform float uTime, uDay; varying float vB;
+    void main(){ vB = pow(0.5 + 0.5 * sin(uTime * (1.5 + fract(seed) * 2.0) + seed * 7.0), 3.0) * (1.0 - uDay);
+      vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = min(10.0, (1.0 + 2.5 * vB) * 36.0 / max(1.0, -mv.z)); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `varying float vB; void main(){ float d = length(gl_PointCoord - 0.5); if (d > 0.45 || vB < 0.02) discard; gl_FragColor = vec4(vec3(1.0, 0.95, 0.5) * 2.2, vB * (1.0 - smoothstep(0.1, 0.5, d))); }`,
+}));
+const fireflies = new THREE.Points(ffGeo, ffMat);
+fireflies.frustumCulled = false;
+scene.add(fireflies);
+const ffState = Array.from({ length: FF }, () => ({ x: 0, z: 0, y: 1, a: Math.random() * 6.28, init: false }));
+function updateFireflies(t, hx, hz, dt) {
+  for (let i = 0; i < FF; i++) {
+    const f = ffState[i];
+    if (!f.init || Math.hypot(f.x - hx, f.z - hz) > 26) {
+      f.x = hx + (Math.random() - 0.5) * 44; f.z = hz + (Math.random() - 0.5) * 44; f.init = true;
+      const h = heightAt(f.x, f.z); f.base = Math.max(h ?? 0, 0) + 0.4 + Math.random() * 1.6;
+    }
+    f.a += (Math.sin(t * 0.7 + i) * 0.8) * dt;
+    f.x += Math.cos(f.a) * dt * 0.6; f.z += Math.sin(f.a) * dt * 0.6;
+    ffPos[i * 3] = f.x; ffPos[i * 3 + 1] = f.base + Math.sin(t * 1.3 + i) * 0.3; ffPos[i * 3 + 2] = f.z;
+  }
+  ffGeo.attributes.position.needsUpdate = true;
+}
+
+// ripples on water
+const rippleGeo = (() => { const pts = []; for (let i = 0; i < 40; i++) { const a = i / 40 * Math.PI * 2, b = (i + 1) / 40 * Math.PI * 2; pts.push(Math.cos(a), 0, Math.sin(a), Math.cos(b), 0, Math.sin(b)); } const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); return g; })();
+const ripples = [];
+function spawnRipple(x, z) {
+  const m = fxBlend(new THREE.ShaderMaterial({ uniforms: { uK: { value: 1 } }, vertexShader: `void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`, fragmentShader: `uniform float uK; void main(){ gl_FragColor = vec4(vec3(0.7, 0.85, 1.0) * 1.4, uK); }` }));
+  const o = new THREE.LineSegments(rippleGeo, m);
+  o.position.set(x, 0.03, z);
+  scene.add(o);
+  ripples.push({ o, m, t: 0 });
+}
+
+// dash afterimages
+const ghostMats = heroes.map((h) => fxBlend(new THREE.MeshBasicMaterial({ color: h.kind === 'samurai' ? 0xff4048 : 0x60a8ff, opacity: 0.6 })));
+const ghosts = [];
+function spawnGhost(h, idx) {
+  const g = h.root.clone(true);
+  const m = ghostMats[idx].clone();
+  g.traverse((o) => { if (o.isMesh) o.material = m; });
+  scene.add(g);
+  ghosts.push({ g, m, t: 0 });
+}
+
+// =================================================================== worker
+const worker = new Worker('js/worker.js?v=' + VERSION);
+let ready = false, inFlight = false, stepId = 0;
+const state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -1, attackDir: 1, dash: 0, depth: 0, hero: 0, walk: 0, attackDur: 0.4, vx: 0, vz: 0, time: 0 };
+let pendingEvents = [];
+let gameMode = 'loading';  // loading | menu | play
+let choice = 0;
+worker.onerror = (e) => fail(e.message || 'worker error');
+worker.onmessage = (ev) => {
+  const m = ev.data;
+  if (m.type === 'progress') setStatus(m.text, m.p);
+  else if (m.type === 'error') fail(m.message);
+  else if (m.type === 'ready') {
+    Object.assign(state, { x: m.x, y: m.y, z: m.z });
+    ready = true;
+    setStatus('генерация мира…', 0.8);
+    updateChunks(state.x, state.z);
+  } else if (m.type === 'state') {
+    inFlight = false;
+    const s = m.state, now = performance.now() / 1000;
+    const dtS = Math.max(1e-3, now - state.time);
+    if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
+    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], time: now });
+    for (const c of m.chunks) onChunk(c);
+    handleCues(m.cues);
+    if (gameMode === 'loading' && m.pending === 0 && [...chunks.values()].filter((e) => e.base).length >= 9) startMenu();
+    else if (gameMode === 'loading') setStatus('генерация мира… ' + chunks.size + ' участков', 0.8 + 0.2 * Math.min(1, [...chunks.values()].filter((e) => e.base).length / 40));
+  } else if (m.type === 'minimap') drawMap(m.img, m.size);
+};
+worker.postMessage({ type: 'init', seed: Number(new URLSearchParams(location.search).get('seed')) || 1337, version: VERSION });
+
+function handleCues(cues) {
+  if (!cues) return;
+  const h = heroes[state.hero];
+  for (const c of cues.split(',')) {
+    if (c === 'slash') {
+      spawnSlash(h, state.attackDir, state.attackDur);
+      // sparks + cut grass flying
+      const fwd = new THREE.Vector3(Math.sin(state.yaw), 0, Math.cos(state.yaw));
+      for (let i = 0; i < 40; i++) {
+        const a = (Math.random() - 0.5) * 2.4;
+        const dx = Math.sin(state.yaw + a), dz = Math.cos(state.yaw + a);
+        const r = 0.8 + Math.random() * 1.8;
+        const gy = heightAt(state.x + dx * r, state.z + dz * r) ?? state.y;
+        emit(state.x + dx * r, Math.max(gy, 0) + 0.25, state.z + dz * r, dx * 2 + fwd.x, 2 + Math.random() * 3, dz * 2 + fwd.z, 0.7 + Math.random() * 0.6, 0.25, 0.75, 0.45, 0.05, 6, 0.95);
+      }
+      for (let i = 0; i < 14; i++) emit(state.x + fwd.x * 1.4, state.y + 1.1, state.z + fwd.z * 1.4, (Math.random() - 0.5) * 6, Math.random() * 4, (Math.random() - 0.5) * 6, 0.35, h.slashColor.r * 3, h.slashColor.g * 3, h.slashColor.b * 3, 0.05, 4, 0.9);
+    } else if (c === 'dash') {
+      for (let i = 0; i < 4; i++) setTimeout(() => spawnGhost(heroes[state.hero], state.hero), i * 45);
+    } else if (c === 'splash') {
+      spawnRipple(state.x, state.z);
+      for (let i = 0; i < 10; i++) emit(state.x, 0.05, state.z, (Math.random() - 0.5) * 2.5, 1.5 + Math.random() * 2, (Math.random() - 0.5) * 2.5, 0.6, 0.6, 0.75, 1.0, 0.04, 9, 0.98);
+    }
+  }
+}
+
+// =================================================================== input
+const keys = new Set();
+const cam = { yaw: 0.84, pitch: 0.62, dist: 8.0, tx: 0, ty: 0, tz: 0, init: false };
+const stick = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
+let drag = null;
+addEventListener('keydown', (e) => {
+  if (e.repeat) { keys.add(e.code); return; }
   keys.add(e.code);
-  if (!e.repeat && KEYEV[e.code]) events.push(KEYEV[e.code]);
-  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  if (gameMode === 'menu') {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') selectHero(0);
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') selectHero(1);
+    if (e.code === 'Enter' || e.code === 'Space') startGame();
+    return;
+  }
+  if (gameMode !== 'play') return;
+  const map = { Space: 'attack', KeyJ: 'attack', ShiftLeft: 'dash', ShiftRight: 'dash', KeyK: 'dash' };
+  if (map[e.code]) pendingEvents.push(map[e.code]);
+  if (e.code === 'KeyT') toggleDay();
+  if (e.code === 'KeyM') toggleMap();
+  if (e.code === 'KeyH') $('help').classList.toggle('hide');
+  if (e.code === 'KeyG') { quality = (quality + 1) % QUALITY.length; store.set('aw3_quality', quality); onResize(); toast('Качество: ' + ['высокое', 'среднее', 'низкое'][quality]); }
+  if (e.code === 'KeyF') { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); else document.exitFullscreen?.(); }
+  if (e.code === 'Escape') openMenu();
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
-addEventListener('resize', () => { clearTimeout(onResize.t); onResize.t = setTimeout(onResize, 120); });
+addEventListener('contextmenu', (e) => e.preventDefault());
+addEventListener('wheel', (e) => { cam.dist = Math.max(4.5, Math.min(26, cam.dist * (1 + Math.sign(e.deltaY) * 0.08))); }, { passive: true });
 
-function toggleFullscreen() {
-  const d = document;
-  if (!d.fullscreenElement) d.documentElement.requestFullscreen?.().catch(() => {});
-  else d.exitFullscreen?.();
-}
-
-function cellAt(clientX, clientY) {
-  const r = $('c').getBoundingClientRect();
-  return [Math.floor((clientX - r.left) / r.width * cols), Math.floor((clientY - r.top) / r.height * rows)];
-}
-
-var isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
-if (isTouch) document.body.classList.add('touch');
-
-$('c').addEventListener('pointerdown', (e) => {
-  if (!game) return;
-  const state = game.state;
-  if (state === 'menu') {
-    const [x, y] = cellAt(e.clientX, e.clientY);
-    events.push(`click:${x}:${y}`);
+const canvas = renderer.domElement;
+canvas.addEventListener('pointerdown', (e) => {
+  if (gameMode !== 'play') return;
+  if (e.pointerType !== 'mouse' && e.clientX < innerWidth * 0.5 && stick.id === null) {
+    stick.id = e.pointerId; stick.ox = e.clientX; stick.oy = e.clientY; stick.dx = stick.dy = 0;
+    const s = $('stick'); s.style.display = 'block'; s.style.left = e.clientX + 'px'; s.style.top = e.clientY + 'px'; s.firstElementChild.style.transform = '';
     return;
   }
-  if (e.pointerType === 'mouse') { events.push('attack'); return; }
-  // touch: left 60% of the screen = floating joystick
-  if (e.clientX < innerWidth * 0.6 && stick.id === null) {
-    stick.id = e.pointerId; stick.ox = e.clientX; stick.oy = e.clientY; stick.dx = stick.dy = 0;
-    const s = $('stick'); s.style.display = 'block'; s.style.left = e.clientX + 'px'; s.style.top = e.clientY + 'px';
-    s.firstElementChild.style.transform = '';
-  }
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, mouse: e.pointerType === 'mouse' };
 });
 addEventListener('pointermove', (e) => {
-  if (e.pointerId !== stick.id) return;
-  let dx = e.clientX - stick.ox, dy = e.clientY - stick.oy;
-  const m = Math.hypot(dx, dy), R = 50;
-  if (m > R) { dx *= R / m; dy *= R / m; }
-  stick.dx = dx / R; stick.dy = dy / R;
-  $('stick').firstElementChild.style.transform = `translate(${dx}px, ${dy}px)`;
+  if (e.pointerId === stick.id) {
+    let dx = e.clientX - stick.ox, dy = e.clientY - stick.oy;
+    const m = Math.hypot(dx, dy), R = 50;
+    if (m > R) { dx *= R / m; dy *= R / m; }
+    stick.dx = dx / R; stick.dy = dy / R;
+    $('stick').firstElementChild.style.transform = `translate(${dx}px, ${dy}px)`;
+    return;
+  }
+  if (drag && e.pointerId === drag.id) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
+    cam.yaw -= dx * 0.006;
+    cam.pitch = Math.max(0.25, Math.min(1.35, cam.pitch + dy * 0.004));
+  }
 });
-const endStick = (e) => {
-  if (e.pointerId !== stick.id) return;
-  stick.id = null; stick.dx = stick.dy = 0; $('stick').style.display = 'none';
+const endPointer = (e) => {
+  if (e.pointerId === stick.id) { stick.id = null; stick.dx = stick.dy = 0; $('stick').style.display = 'none'; }
+  if (drag && e.pointerId === drag.id) {
+    if (drag.mouse && drag.moved < 6 && e.button === 0 && gameMode === 'play') pendingEvents.push('attack');
+    drag = null;
+  }
 };
-addEventListener('pointerup', endStick);
-addEventListener('pointercancel', endStick);
-
-const btn = (id, ev) => {
+addEventListener('pointerup', endPointer);
+addEventListener('pointercancel', endPointer);
+function touchBtn(id, fn) {
   const el = $(id);
-  el.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); events.push(ev); el.classList.add('down'); });
+  el.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); fn(); el.classList.add('down'); });
   el.addEventListener('pointerup', () => el.classList.remove('down'));
   el.addEventListener('pointerleave', () => el.classList.remove('down'));
-};
-btn('bAtk', 'attack'); btn('bDash', 'dash'); btn('bT', 't'); btn('bM', 'm'); btn('bE', 'esc'); btn('bH', 'h');
+}
+touchBtn('bAtk', () => pendingEvents.push('attack'));
+touchBtn('bDash', () => pendingEvents.push('dash'));
+touchBtn('bT', () => toggleDay());
+touchBtn('bM', () => toggleMap());
+touchBtn('bE', () => openMenu());
+touchBtn('bH', () => $('help').classList.toggle('hide'));
 
-function axis() {
-  let dx = 0, dy = 0;
-  if (keys.has('KeyA') || keys.has('ArrowLeft')) dx -= 1;
-  if (keys.has('KeyD') || keys.has('ArrowRight')) dx += 1;
-  if (keys.has('KeyW') || keys.has('ArrowUp')) dy -= 1;
-  if (keys.has('KeyS') || keys.has('ArrowDown')) dy += 1;
-  if (stick.id !== null) { dx += stick.dx; dy += stick.dy; }
-  return [dx, dy];
+function moveInput() {
+  let ix = 0, iy = 0;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) iy += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) iy -= 1;
+  if (stick.id !== null) { ix += stick.dx; iy -= stick.dy; }
+  if (keys.has('KeyQ')) cam.yaw += 0.03;
+  if (keys.has('KeyE')) cam.yaw -= 0.03;
+  const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+  const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw);
+  return [rx * ix + fx * iy, rz * ix + fz * iy];
 }
 
-// ------------------------------------------------------------------ loop
-let last = performance.now(), fpsAcc = 0, fpsN = 0, fpsT = 0;
-function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  try {
-    const [dx, dy] = axis();
-    const ev = events.join(',');
-    events = [];
-    stepFn(dt, dx, dy, 0, ev);
-    upload(gl.TEXTURE0, texFg, fgProxy);
-    upload(gl.TEXTURE1, texBg, bgProxy);
-    gl.uniform1f(uni.uTime, now / 1000);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    $('touch').classList.toggle('on', game.state === 'play');
-  } catch (e) { fail(e); return; }
-  fpsAcc += dt; fpsN++;
-  if (now - fpsT > 500) {
-    $('fps').textContent = isTouch ? `${Math.round(fpsN / fpsAcc)} fps` : `${Math.round(fpsN / fpsAcc)} fps · ${cols}×${rows} · Q качество · F экран`;
-    fpsAcc = 0; fpsN = 0; fpsT = now;
-  }
+// =================================================================== UI
+let day = 0, dayTarget = 0;
+function toggleDay() { dayTarget = dayTarget > 0.5 ? 0 : 1; toast(dayTarget ? 'День' : 'Ночь'); }
+let mapOpen = false, mapTimer = 0;
+function toggleMap() { mapOpen = !mapOpen; $('map').classList.toggle('on', mapOpen); if (mapOpen) worker.postMessage({ type: 'minimap', size: 120, scale: 6 }); }
+function drawMap(img, size) {
+  const cv = $('mapc'); cv.width = size; cv.height = size;
+  const x = cv.getContext('2d');
+  const id = x.createImageData(size, size);
+  for (let i = 0; i < size * size; i++) { id.data[i * 4] = img[i * 3]; id.data[i * 4 + 1] = img[i * 3 + 1]; id.data[i * 4 + 2] = img[i * 3 + 2]; id.data[i * 4 + 3] = 255; }
+  x.putImageData(id, 0, 0);
+  x.fillStyle = state.hero ? '#ffd25a' : '#ff4a50';
+  x.fillRect(size / 2 - 2, size / 2 - 2, 4, 4);
+  // camera direction
+  x.strokeStyle = '#fff'; x.beginPath(); x.moveTo(size / 2, size / 2);
+  x.lineTo(size / 2 - Math.sin(cam.yaw) * 10, size / 2 - Math.cos(cam.yaw) * 10); x.stroke();
+}
+let toastT = 0;
+function toast(s) { const el = $('toast'); el.textContent = s; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 1300); }
+
+function selectHero(i) {
+  choice = i;
+  document.querySelectorAll('.card').forEach((c, k) => c.classList.toggle('sel', k === i));
+}
+document.querySelectorAll('.card').forEach((c, k) => c.addEventListener('click', () => { if (choice === k) startGame(); else selectHero(k); }));
+$('play').addEventListener('click', () => startGame());
+
+function startMenu() {
+  gameMode = 'menu';
+  cam.tx = state.x; cam.ty = state.y + 1.0; cam.tz = state.z;
+  $('loader').style.display = 'none';
+  $('menu').classList.add('on');
+  selectHero(choice);
+}
+function openMenu() { gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
+function startGame() {
+  gameMode = 'play';
+  pendingEvents.push('hero:' + choice);
+  state.hero = choice;
+  $('menu').classList.remove('on');
+  $('hud').classList.add('on');
+  $('touch').classList.add('on');
+  $('heroName').textContent = choice ? 'РЫЦАРЬ' : 'САМУРАЙ';
+}
+
+// =================================================================== loop
+let last = performance.now(), fpsN = 0, fpsT = 0, chunkT = 0;
+const tmpV = new THREE.Vector3();
+function frame(nowMs) {
   requestAnimationFrame(frame);
+  const now = nowMs / 1000;
+  const dt = Math.min(0.1, (nowMs - last) / 1000);
+  last = nowMs;
+  shared.uTime.value = now;
+  if (!ready) return;
+  // ---- logic step in the worker (one request in flight)
+  if (!inFlight) {
+    const [mx, mz] = gameMode === 'play' ? moveInput() : [0, 0];
+    worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(',') });
+    frame.lastStep = now;
+    pendingEvents = [];
+    inFlight = true;
+  }
+  chunkT += dt;
+  if (chunkT > 0.4) { chunkT = 0; updateChunks(state.x, state.z); }
+  if (gameMode === 'loading') { composer.render(); return; }
+
+  // ---- extrapolated hero position
+  const lag = Math.min(0.08, now - state.time);
+  const hx = state.x + state.vx * lag, hz = state.z + state.vz * lag;
+  const hy = state.y;
+  shared.uHero.value.set(hx, hy, hz);
+
+  // ---- heroes
+  const menu = gameMode === 'menu';
+  heroes.forEach((h, i) => {
+    const active = menu || i === state.hero;
+    h.root.visible = active;
+    if (!active) return;
+    if (menu) {
+      const side = (i === 0 ? -1 : 1) * 0.85;
+      const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw);
+      const px = state.x + rx * side, pz = state.z + rz * side;
+      h.root.position.set(px, Math.max(heightAt(px, pz) ?? state.y, -0.9), pz);
+      h.root.rotation.y = cam.yaw + (i === 0 ? 0.25 : -0.25);
+      const t = (now + i * 1.3) % 3.2;
+      const sel = i === choice;
+      animate(h, { speed: 0, walk: 0, attackT: sel && t < 0.6 ? t : -1, attackDur: 0.45, attackDir: 1, dash: 0 }, now + i);
+    } else {
+      h.root.position.set(hx, hy, hz);
+      h.root.rotation.y = state.yaw;
+      animate(h, state, now);
+    }
+  });
+  const hh = heroes[menu ? choice : state.hero].root.position;
+  blob.position.set(hh.x + 0.25, Math.max(heightAt(hh.x, hh.z) ?? hh.y, 0) + 0.04, hh.z + 0.22);
+  blob.visible = !menu;
+  heroLight.position.set(camera.position.x * 0.25 + hh.x * 0.75, hh.y + 2.4, camera.position.z * 0.25 + hh.z * 0.75);
+
+  // ---- camera
+  if (menu) {
+    cam.yaw += dt * 0.05;
+    const tdist = 4.4, tp = 0.28;
+    cam.tx += (state.x - cam.tx) * 0.1; cam.ty += (state.y + 1.0 - cam.ty) * 0.1; cam.tz += (state.z - cam.tz) * 0.1;
+    placeCamera(tdist, tp);
+  } else {
+    const k = 1 - Math.exp(-dt * 8);
+    if (!cam.init) { cam.tx = hx; cam.ty = hy; cam.tz = hz; cam.init = true; }
+    cam.tx += (hx - cam.tx) * k; cam.ty += (hy + 1.0 - cam.ty) * k; cam.tz += (hz - cam.tz) * k;
+    placeCamera(cam.dist, cam.pitch);
+  }
+  waterMat.uniforms.uCam.value.copy(camera.position);
+  water.position.set(Math.round(camera.position.x / 50) * 50, 0, Math.round(camera.position.z / 50) * 50);
+  sky.position.copy(camera.position);
+  stars.position.copy(camera.position);
+  moon.position.copy(camera.position).addScaledVector(MOON, 420);
+
+  // ---- day / night
+  day += (dayTarget - day) * Math.min(1, dt * 1.2);
+  shared.uDay.value = day;
+  const fogC = new THREE.Color(0x03060a).lerp(new THREE.Color(0x8fa6b8), day);
+  scene.fog.color.copy(fogC); shared.uFogColor.value.copy(fogC);
+  scene.fog.density = 0.018 - day * 0.008; shared.uFogDensity.value = scene.fog.density;
+  sun.color.set(0xbcd2ff).lerp(new THREE.Color(0xfff0d8), day);
+  sun.intensity = 1.9 + day * 1.6;
+  sun.position.copy(hh).addScaledVector(MOON, 30); sun.target.position.copy(hh);
+  hemi.intensity = 0.55 + day * 0.9;
+  heroLight.intensity = 7.0 * (1 - day) + 1.0;
+  stars.material.opacity = 1 - day;
+  moon.material.color.setScalar(1 - day * 0.4);
+  asciiPass.uniforms.uGain.value = 1.0 - day * 0.15;
+
+  // ---- FX
+  for (let i = slashes.length - 1; i >= 0; i--) {
+    const s = slashes[i]; s.t += dt;
+    s.m.uniforms.uP.value = Math.min(1, s.t / s.dur);
+    s.holder.position.set(hh.x, hh.y + 1.05, hh.z);
+    if (s.t > s.dur) { scene.remove(s.holder); s.m.dispose(); slashes.splice(i, 1); }
+  }
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const r = ripples[i]; r.t += dt;
+    const s = 0.3 + r.t * 2.4; r.o.scale.set(s, 1, s); r.m.uniforms.uK.value = Math.max(0, 1 - r.t / 1.1);
+    if (r.t > 1.1) { scene.remove(r.o); r.m.dispose(); ripples.splice(i, 1); }
+  }
+  for (let i = ghosts.length - 1; i >= 0; i--) {
+    const g = ghosts[i]; g.t += dt; g.m.opacity = Math.max(0, 0.6 * (1 - g.t / 0.4));
+    if (g.t > 0.4) { scene.remove(g.g); g.m.dispose(); ghosts.splice(i, 1); }
+  }
+  if (gameMode === 'play' && state.depth > 0.05 && state.speed > 0.5 && Math.random() < dt * 10) {
+    emit(hx + (Math.random() - 0.5) * 0.6, 0.05, hz + (Math.random() - 0.5) * 0.6, (Math.random() - 0.5), 1 + Math.random(), (Math.random() - 0.5), 0.5, 0.5, 0.65, 0.9, 0.035, 8, 0.98);
+  }
+  updateParticles(dt);
+  updateFireflies(now, hh.x, hh.z, dt);
+
+  if (mapOpen) { mapTimer += dt; if (mapTimer > 1) { mapTimer = 0; worker.postMessage({ type: 'minimap', size: 120, scale: 6 }); } }
+  $('coords').textContent = `${Math.round(hx)}, ${Math.round(hz)} · ${day > 0.5 ? 'день' : 'ночь'}`;
+
+  composer.render();
+  fpsN++;
+  if (nowMs - fpsT > 1000) { $('fps').textContent = fpsN + ' fps'; fpsN = 0; fpsT = nowMs; }
 }
 
-boot();
+function placeCamera(dist, pitch) {
+  camera.position.set(
+    cam.tx + Math.sin(cam.yaw) * Math.cos(pitch) * dist,
+    cam.ty + Math.sin(pitch) * dist,
+    cam.tz + Math.cos(cam.yaw) * Math.cos(pitch) * dist);
+  const g = heightAt(camera.position.x, camera.position.z);
+  if (g !== null && camera.position.y < g + 1.2) camera.position.y = g + 1.2;
+  if (camera.position.y < 0.6) camera.position.y = 0.6;
+  tmpV.set(cam.tx, cam.ty, cam.tz);
+  camera.lookAt(tmpV);
+}
+
+(async () => {
+  try { await document.fonts.load('700 20px "JetBrains Mono"'); } catch (e) { /* fallback font */ }
+  onResize();
+  requestAnimationFrame(frame);
+})();
