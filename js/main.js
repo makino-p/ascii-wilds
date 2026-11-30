@@ -11,7 +11,7 @@ import { Sound } from './audio.js';
 import { Dragon } from './dragon.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -1308,7 +1308,7 @@ function frame(nowMs) {
   rim.position.set(hh.x - (camera.position.x - hh.x), hh.y + 6, hh.z - (camera.position.z - hh.z));
   rim.target.position.copy(hh);
   rim.intensity = 0.9 * (1 - day * 0.7);
-  if (QUALITY[quality].trees || true) dragon.update(dragonState.p, dragonState.v, dt, now);
+  if (QUALITY[quality].trees || true) dragon.update(dragonState.p, dragonState.v, dt, now, heightAt);
   updateOrbs(dt, now);
   $('hpbar').style.width = (state.hp ?? 100) + '%';
   $('hp').classList.toggle('low', (state.hp ?? 100) < 35);

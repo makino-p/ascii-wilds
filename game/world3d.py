@@ -49,7 +49,7 @@ class World:
         return h, mm, rr
 
     def _rs(self, cx, cz, salt):
-        return (self.seed * 73856093 ^ (cx * 19349663) ^ (cz * 83492791) ^ (salt * 2654435761)) & 0xFFFFFFFF
+        return ((self.seed * 73856093) ^ (cx * 19349663) ^ (cz * 83492791) ^ (salt * 2654435761)) & 0xFFFFFFFF
 
     def height(self, x, z):
         return self.fields(x, z)[0]
@@ -250,7 +250,7 @@ class World:
     def _skeleton(self, x, y, z, H, kind, seed):
         """One unique tree: S-curved leaning trunk, root flare, horizontal
         bonsai branches with sub-branches. Returns (segments, pads)."""
-        rng = np.random.default_rng(int(seed * 7919) + int(x * 13) * 31 + int(z * 7))
+        rng = np.random.default_rng((int(seed * 7919) + int(x * 13) * 31 + int(z * 7) * 1013 + self.seed) & 0xFFFFFFFF)
         segs, pads = [], []
         r = H * (0.075 if kind == 1 else 0.06)
         base = np.array([x, y, z])

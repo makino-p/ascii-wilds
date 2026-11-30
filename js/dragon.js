@@ -4,10 +4,12 @@
 import * as THREE from 'three';
 
 const SEGS = 46;
-const SPACING = 0.62;
+const SCALE = 1.5;
+const SPACING = 0.62 * SCALE;
 
 function std(color, emissive = 0x000000, ei = 1, extra = {}) {
-  return new THREE.MeshStandardMaterial({ color, roughness: 0.5, metalness: 0.05, emissive, emissiveIntensity: ei, ...extra });
+  // fog: false - the dragon flies far away and must stay visible against the sky
+  return new THREE.MeshStandardMaterial({ color, roughness: 0.5, metalness: 0.05, emissive, emissiveIntensity: ei, fog: false, ...extra });
 }
 
 // thin "raw" strokes (alpha 0 -> drawn as lines, not ASCII) for whiskers and mane
@@ -39,11 +41,12 @@ export class Dragon {
       const t = i / (SEGS - 1);
       const r = 0.62 * (t < 0.12 ? 0.8 + t * 1.7 : 1.0 - Math.pow((t - 0.12) / 0.88, 1.3) * 0.82);
       g.userData.r = r;
+      g.scale.setScalar(SCALE);
       const m = new THREE.Mesh(body, skin);
-      m.scale.set(r, r * 0.92, Math.max(r * 1.15, SPACING * 1.35));      // overlapping -> one smooth body
+      m.scale.set(r, r * 0.92, Math.max(r * 1.15, SPACING / SCALE * 1.35));      // overlapping -> one smooth body
       g.add(m);
       const b = new THREE.Mesh(bellyG, belly);
-      b.scale.set(r * 0.98, r * 0.92, Math.max(r * 1.1, SPACING * 1.3));
+      b.scale.set(r * 0.98, r * 0.92, Math.max(r * 1.1, SPACING / SCALE * 1.3));
       g.add(b);
       if (i % 2 === 0) {                              // scale ridges around the body
         const sc = new THREE.Mesh(scaleG, skin);
@@ -111,7 +114,7 @@ export class Dragon {
       const brow = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.45), skin);
       brow.position.set(0.3 * s, 0.3, 0.45); brow.rotation.z = -0.3 * s;
       head.add(brow);
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 1.6, 2.0) }));
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 1.6, 2.0), fog: false }));
       eye.position.set(0.34 * s, 0.17, 0.55);
       head.add(eye);
       // branching antler horns
@@ -143,7 +146,7 @@ export class Dragon {
       jaw.add(tooth);
     }
     head.add(jaw);
-    this.mouthGlow = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.5, 1.6, 0.6) }));
+    this.mouthGlow = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.5, 1.6, 0.6), fog: false }));
     this.mouthGlow.position.set(0, -0.15, 1.6);
     this.mouthGlow.visible = false;
     head.add(this.mouthGlow);
@@ -169,9 +172,20 @@ export class Dragon {
     }
     const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.Float32BufferAttribute(mpts, 3));
     head.add(new THREE.LineSegments(mg, strokeMat(0xb9dcff)));
-    head.scale.setScalar(1.35);
+    head.scale.setScalar(1.35 * SCALE);
     this.root.add(head);
 
+    // soft shadow sliding over the land (visible even from the top-down camera)
+    this.shadow = new THREE.Mesh(new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      uniforms: { uK: { value: 0.5 } },
+      vertexShader: 'varying vec2 vP; void main(){ vP = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'uniform float uK; varying vec2 vP; void main(){ float d = length(vP); gl_FragColor = vec4(0.0, 0.0, 0.0, uK * (1.0 - smoothstep(0.2, 1.0, d))); }',
+    }));
+    this.shadow.renderOrder = 2;
+    scene.add(this.shadow);
     this.path = [];          // recent head positions (newest first)
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3(1, 0, 0);
@@ -182,7 +196,8 @@ export class Dragon {
   }
 
   // p, v: latest head position / velocity from the python logic
-  update(p, v, dt, time) {
+  // groundAt(x, z) -> terrain height or null
+  update(p, v, dt, time, groundAt = null) {
     if (!this.target) { this.pos.copy(p); this.target = p.clone(); }
     this.target.copy(p);
     // smooth the network-rate positions
@@ -200,7 +215,7 @@ export class Dragon {
     let idx = 0, acc = 0;
     let prev = this.pos.clone();
     for (let i = 0; i < SEGS; i++) {
-      const want = (i + 1) * SPACING + 0.6;
+      const want = (i + 1) * SPACING + 0.6 * SCALE;
       while (idx < this.path.length - 1) {
         const d = this.path[idx].distanceTo(this.path[idx + 1]);
         if (acc + d >= want) break;
@@ -221,6 +236,15 @@ export class Dragon {
       s.lookAt(prev);
       prev = pt;
     }
+    // shadow under the middle of the body, stretched along it
+    const mid = this.segs[Math.floor(SEGS * 0.35)].position, tail = this.segs[SEGS - 1].position;
+    const gy = groundAt ? (groundAt(mid.x, mid.z) ?? 0) : 0;
+    const alt = Math.max(1, mid.y - Math.max(gy, 0));
+    this.shadow.position.set(mid.x, Math.max(gy, 0) + 0.06, mid.z);
+    this.shadow.rotation.y = Math.atan2(tail.x - this.pos.x, tail.z - this.pos.z);
+    const len = this.pos.distanceTo(tail) * 0.55;
+    this.shadow.scale.set(2.2 * SCALE, 1, Math.max(4, len));
+    this.shadow.material.uniforms.uK.value = Math.max(0.12, 0.55 - alt * 0.006);
     // legs paddle, jaw opens while breathing an orb
     this.legs.forEach((l, k) => { l.rotation.x = Math.sin(time * 3 + k * 1.6) * 0.6; });
     this.breath = Math.max(0, this.breath - dt);
