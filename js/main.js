@@ -1085,8 +1085,8 @@ function handleCues(cues) {
 // =================================================================== online (Photon)
 const net = new Net();
 window.AW.net = net;
-window.AW.remotes = remotes;
 const remotes = new Map();   // actorNr -> remote hero
+window.AW.remotes = remotes;
 const tmpProj = new THREE.Vector3();
 // every player gets their own colour for the caster and the dragon clone
 function hueFor(id) { return ((id * 0.618034) % 1 + 1) % 1; }
