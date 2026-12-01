@@ -121,7 +121,7 @@ class Game:
                     next(g)
                     yield
             except StopIteration as e:
-                c["grass_pos"], c["grass_col"] = e.value
+                c["grass_pos"], c["grass_col"], c["grass_meta"] = e.value
             self.ready.append(c)
 
     def work(self, budget_steps=1):

@@ -134,7 +134,28 @@ class World:
             p, c = self._grass(cx, cz, H, slope, meadow, forest, trees, density / parts, k, parts)
             P.append(p)
             C.append(c)
-        return np.concatenate(P), np.concatenate(C)
+        return self._pack_grass(x0, z0, np.concatenate(P), np.concatenate(C))
+
+    @staticmethod
+    def _pack_grass(x0, z0, pos, col):
+        """Bucket blades into the four 16 m quadrants of the chunk (finer frustum
+        culling) and quantise positions to int16 relative to the chunk (half the
+        memory and bandwidth of float32). Blade order inside a quadrant stays
+        shuffled, so a draw-range prefix is still an even thinning (LOD)."""
+        S = CHUNK
+        m = pos.shape[0] // 2
+        base = pos[0::2]
+        q = (base[:, 0] >= x0 + S / 2).astype(np.int8) + 2 * (base[:, 2] >= z0 + S / 2).astype(np.int8)
+        order = np.argsort(q, kind="stable")
+        pos = pos.reshape(m, 2, 3)[order].reshape(-1, 3)
+        col = col.reshape(m, 2, 4)[order].reshape(-1, 4)
+        counts = np.bincount(q, minlength=4) * 2
+        ymin, ymax = float(pos[:, 1].min()) if m else 0.0, float(pos[:, 1].max()) if m else 1.0
+        c = np.array([x0 + S / 2, (ymin + ymax) / 2, z0 + S / 2])
+        h = np.array([S / 2 + 2.0, max((ymax - ymin) / 2 + 0.05, 0.5), S / 2 + 2.0])
+        qpos = np.clip(np.round((pos - c) / h * 32767.0), -32767, 32767).astype(np.int16)
+        meta = np.array([c[0], c[1], c[2], h[0], h[1], h[2], *counts], np.float32)
+        return qpos, col, meta
 
     def chunk(self, cx, cz, grass_density=40.0):
         c = self.chunk_base(cx, cz)
@@ -144,7 +165,7 @@ class World:
             while True:
                 next(g)
         except StopIteration as e:
-            c["grass_pos"], c["grass_col"] = e.value
+            c["grass_pos"], c["grass_col"], c["grass_meta"] = e.value
         return c
 
     # ----------------------------------------------------------------- trees

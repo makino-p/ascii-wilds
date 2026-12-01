@@ -61,6 +61,7 @@ $('stage').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x03060a, 0.018);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 900);
+camera.layers.enable(1);           // layer 1 = thin strokes and additive FX
 
 const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 0 });
 const composer = new EffectComposer(renderer, rt);
@@ -194,7 +195,7 @@ function strokeMaterial(sway, push) {
       varying vec3 vCol; varying float vDist;
       float h1(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
       void main(){
-        vec3 p = position;
+        vec3 p = (modelMatrix * vec4(position, 1.0)).xyz;   // grass is int16 relative to its chunk
         float w = acol.a;
         float rnd = h1(floor(p.xz * 7.0));
         // wind slowly turns over time
@@ -212,7 +213,8 @@ function strokeMaterial(sway, push) {
         float pushK = (1.0 - smoothstep(0.25, 1.15, dl)) * w * uPush * step(p.y - uHero.y, 1.2);
         off += d / max(dl, 1e-3) * pushK * 0.6;
         // remembered trampling / cuts
-        vec4 tr = texture2D(uTrample, p.xz / ${TR_SIZE}.0);
+        // (only near the hero: the map wraps every ${TR_SIZE} m and far blades never get trampled)
+        vec4 tr = dl < 44.0 ? texture2D(uTrample, p.xz / ${TR_SIZE}.0) : vec4(0.5, 0.5, 0.0, 0.0);
         float ts = tr.b * uPush;
         off += (tr.rg * 2.0 - 1.0) * ts * 0.75 * w;
         p.xz += off;
@@ -223,7 +225,7 @@ function strokeMaterial(sway, push) {
         vec3 c = acol.rgb * (0.75 + gust * 0.5 * w) * (0.4 + 0.6 * sh) * (1.0 - ts * 0.35);
         c += vec3(0.25, 0.42, 0.42) * glint * (1.0 - uDay * 0.6);
         vCol = c * (1.0 + uDay * 0.9);
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vec4 mv = viewMatrix * vec4(p, 1.0);
         vDist = -mv.z;
         gl_Position = projectionMatrix * mv;
       }`,
@@ -414,49 +416,28 @@ const fireMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.85, 
 const logMat = new THREE.MeshStandardMaterial({ color: 0x5a4434, roughness: 1.0, flatShading: true });
 const stemMat = new THREE.MeshStandardMaterial({ color: 0xd8e0d0, roughness: 0.9 });
 const capMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 1.3, 1.2) });
-const lanterns = [];          // world positions of lantern flames (for the light pool)
+// warm light pool under a lantern, drawn as an additive disc instead of a real point light
+const glowDiscGeo = new THREE.CircleGeometry(4.5, 20).rotateX(-Math.PI / 2);
+const glowDiscMat = new THREE.ShaderMaterial({
+  uniforms: { ...shared },
+  vertexShader: /* glsl */`
+    varying vec2 vUv; varying float vDist;
+    void main(){ vUv = position.xz / 4.5; vec4 mv = modelViewMatrix * vec4(position, 1.0); vDist = -mv.z; gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: /* glsl */`
+    ${fogGLSL}
+    uniform float uTime, uDay;
+    varying vec2 vUv; varying float vDist;
+    void main(){
+      float r = length(vUv);
+      float k = pow(max(1.0 - r, 0.0), 2.2) * (0.9 + 0.1 * sin(uTime * 13.0 + vUv.x * 3.0)) * (1.0 - uDay * 0.85);
+      float f = exp(-uFogDensity * uFogDensity * vDist * vDist);
+      gl_FragColor = vec4(vec3(1.0, 0.58, 0.22) * k * 0.55 * f, 0.0);
+    }`,
+  transparent: true, depthWrite: false, blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+});
 
-// tapered cylinders for all branch segments of a chunk, built straight into buffers
-const SIDES = 6;
-function branchGeometry(B) {
-  const n = B.length / 11;
-  const pos = new Float32Array(n * SIDES * 2 * 3), nor = new Float32Array(n * SIDES * 2 * 3), col = new Float32Array(n * SIDES * 2 * 3);
-  const idx = new Uint32Array(n * SIDES * 6);
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), u = new THREE.Vector3(), w = new THREE.Vector3(), r = new THREE.Vector3();
-  let v = 0, t = 0;
-  for (let k = 0; k < n; k++) {
-    const o = k * 11;
-    a.set(B[o], B[o + 1], B[o + 2]); b.set(B[o + 3], B[o + 4], B[o + 5]);
-    d.subVectors(b, a).normalize();
-    u.set(Math.abs(d.y) < 0.9 ? 0 : 1, Math.abs(d.y) < 0.9 ? 1 : 0, 0).cross(d).normalize();
-    w.crossVectors(d, u);
-    const base = v;
-    for (let e = 0; e < 2; e++) {
-      const c = e ? b : a, rad = B[o + 6 + e], shade = e ? 1.0 : 0.85;
-      for (let i = 0; i < SIDES; i++) {
-        const ang = i / SIDES * Math.PI * 2;
-        r.copy(u).multiplyScalar(Math.cos(ang)).addScaledVector(w, Math.sin(ang));
-        pos[v * 3] = c.x + r.x * rad; pos[v * 3 + 1] = c.y + r.y * rad; pos[v * 3 + 2] = c.z + r.z * rad;
-        nor[v * 3] = r.x; nor[v * 3 + 1] = r.y; nor[v * 3 + 2] = r.z;
-        // a little bark variation around the trunk
-        const bv = shade * (0.85 + 0.3 * ((i * 7 + k * 3) % 5) / 4);
-        col[v * 3] = B[o + 8] * bv; col[v * 3 + 1] = B[o + 9] * bv; col[v * 3 + 2] = B[o + 10] * bv;
-        v++;
-      }
-    }
-    for (let i = 0; i < SIDES; i++) {
-      const i0 = base + i, i1 = base + (i + 1) % SIDES, j0 = i0 + SIDES, j1 = i1 + SIDES;
-      idx[t++] = i0; idx[t++] = i1; idx[t++] = j0; idx[t++] = i1; idx[t++] = j1; idx[t++] = j0;
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  g.setIndex(new THREE.BufferAttribute(idx, 1));
-  g.computeBoundingSphere();
-  return g;
-}
 // crystals: small, bright, faceted hexagonal prisms with pointed caps
 const crystalGeo = merge([
   new THREE.CylinderGeometry(0.09, 0.09, 0.3, 6),
@@ -489,76 +470,92 @@ const chunks = new Map();   // key -> { base, grass, reqBase, reqGrass, heights,
 const key = (cx, cz) => cx + ',' + cz;
 const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpS = new THREE.Vector3(), tmpP = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 
-function buildBase(c) {
-  const N = CHUNK + 1, x0 = c.cx * CHUNK, z0 = c.cz * CHUNK;
-  const pos = new Float32Array(N * N * 3);
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-    const k = j * N + i;
-    pos[k * 3] = x0 + i; pos[k * 3 + 1] = c.height[k]; pos[k * 3 + 2] = z0 + j;
-  }
-  const idx = new Uint32Array(CHUNK * CHUNK * 6);
+// one shared index buffer for every terrain chunk (same 33x33 grid)
+const terrainIndex = (() => {
+  const N = CHUNK + 1, idx = new Uint32Array(CHUNK * CHUNK * 6);
   let t = 0;
   for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) {
     const a = j * N + i, b = a + 1, d = a + N, e = d + 1;
-    idx.set([a, d, b, b, d, e], t); t += 6;
+    idx[t++] = a; idx[t++] = d; idx[t++] = b; idx[t++] = b; idx[t++] = d; idx[t++] = e;
   }
+  return new THREE.BufferAttribute(idx, 1);
+})();
+// static props of a chunk are baked into a couple of merged meshes (2 draw calls instead of ~10)
+const propMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
+const glowPropMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+const _bc = new THREE.Color();
+function bakeInto(list, geo, matrix, color) {
+  const g = (geo.index ? geo.toNonIndexed() : geo.clone()).applyMatrix4(matrix);
+  const n = g.attributes.position.count, col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { col[i * 3] = color.r; col[i * 3 + 1] = color.g; col[i * 3 + 2] = color.b; }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'color'].includes(k)) g.deleteAttribute(k);
+  list.push(g);
+}
+function freeze(o) { o.traverse((m) => { m.matrixAutoUpdate = false; m.updateMatrix(); }); }
+
+function buildBase(c) {
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('position', new THREE.BufferAttribute(c.tPos, 3));     // built in the worker
+  geo.setAttribute('normal', new THREE.BufferAttribute(c.tNor, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(c.color, 3));
-  geo.setIndex(new THREE.BufferAttribute(idx, 1));
-  geo.computeVertexNormals();
+  geo.setIndex(terrainIndex);
+  geo.computeBoundingSphere();
   const g = new THREE.Group();
   g.add(new THREE.Mesh(geo, terrainMat));
   // trees: every trunk/branch is unique (python skeleton) -> one merged mesh per chunk
   const T = c.trees, nt = T.length / 7;
   const pine = [];
   for (let i = 0; i < nt; i++) if (T[i * 7 + 4] === 1) pine.push(i);
-  if (c.branches.length) {
-    const bm = new THREE.Mesh(branchGeometry(c.branches), barkMat);
+  if (c.br && c.br.idx.length) {
+    const bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.BufferAttribute(c.br.pos, 3));
+    bg.setAttribute('normal', new THREE.BufferAttribute(c.br.nor, 3));
+    bg.setAttribute('color', new THREE.BufferAttribute(c.br.col, 3));
+    bg.setIndex(new THREE.BufferAttribute(c.br.idx, 1));
+    bg.computeBoundingSphere();
+    const bm = new THREE.Mesh(bg, barkMat);
     bm.userData.tree = true; bm.visible = cfg.trees;
     g.add(bm);
   }
+  const solid = [], glow = [];
   // rocks
   const Rk = c.rocks, nr = Rk.length / 7;
-  const byVar = [[], [], [], []];
-  for (let i = 0; i < nr; i++) byVar[Rk[i * 7 + 5] | 0].push(i);
-  byVar.forEach((list, v) => {
-    if (!list.length) return;
-    const im = new THREE.InstancedMesh(rockGeos[v], rockMat, list.length);
-    list.forEach((i, n) => {
-      const s = Rk[i * 7 + 3];
-      tmpP.set(Rk[i * 7], Rk[i * 7 + 1], Rk[i * 7 + 2]);
-      tmpQ.setFromAxisAngle(UP, Rk[i * 7 + 4]);
-      tmpS.set(s, s, s);
-      im.setMatrixAt(n, tmpM.compose(tmpP, tmpQ, tmpS));
-      const sd = Rk[i * 7 + 6] % 1;
-      im.setColorAt(n, new THREE.Color().setHSL(0.55 + sd * 0.12, 0.08 + sd * 0.1, 0.42 + sd * 0.2));
-    });
-    g.add(im);
-  });
-  // props: lanterns (0), logs (1), mushrooms (2); bushes (3) are strokes from python
-  const P = c.props, np_ = P.length / 6, byKind = [[], [], []];
-  for (let i = 0; i < np_; i++) { const k = P[i * 6 + 3] | 0; if (k < 3) byKind[k].push(i); }
-  const inst = (geo, m, list, sc = 1, tint = null) => {
-    if (!list.length) return null;
-    const im = new THREE.InstancedMesh(geo, m, list.length);
-    list.forEach((i, n) => {
-      tmpP.set(P[i * 6], P[i * 6 + 1] - 0.02, P[i * 6 + 2]);
-      tmpQ.setFromAxisAngle(UP, P[i * 6 + 4]);
-      const s = sc * (0.8 + P[i * 6 + 5] * 0.4);
-      tmpS.set(s, s, s);
-      im.setMatrixAt(n, tmpM.compose(tmpP, tmpQ, tmpS));
-      if (tint) im.setColorAt(n, tint(i));
-    });
-    g.add(im);
-    return im;
-  };
-  inst(lanternStone, stoneMat, byKind[0]);
-  inst(lanternFire, fireMat, byKind[0]);
-  inst(logGeo, logMat, byKind[1]);
-  inst(mushStem, stemMat, byKind[2], 1.2);
-  inst(mushCap, capMat, byKind[2], 1.2, (i) => new THREE.Color().setHSL(0.45 + P[i * 6 + 5] * 0.35, 1, 0.55).multiplyScalar(1.6));
-  // crystals – ids must match python: chunk + index among crystal props
+  for (let i = 0; i < nr; i++) {
+    const s = Rk[i * 7 + 3], sd = Rk[i * 7 + 6] % 1;
+    tmpP.set(Rk[i * 7], Rk[i * 7 + 1], Rk[i * 7 + 2]); tmpQ.setFromAxisAngle(UP, Rk[i * 7 + 4]); tmpS.set(s, s, s);
+    bakeInto(solid, rockGeos[Rk[i * 7 + 5] | 0], tmpM.compose(tmpP, tmpQ, tmpS), _bc.setHSL(0.55 + sd * 0.12, 0.08 + sd * 0.1, 0.42 + sd * 0.2));
+  }
+  // props: lanterns (0), logs (1), mushrooms (2); bushes (3) are strokes from python; crystals (4)
+  const P = c.props, np_ = P.length / 6, lantIdx = [];
+  for (let i = 0; i < np_; i++) {
+    const k = P[i * 6 + 3] | 0;
+    if (k > 2) continue;
+    const sc = (k === 2 ? 1.2 : 1) * (0.8 + P[i * 6 + 5] * 0.4);
+    tmpP.set(P[i * 6], P[i * 6 + 1] - 0.02, P[i * 6 + 2]); tmpQ.setFromAxisAngle(UP, P[i * 6 + 4]); tmpS.set(sc, sc, sc);
+    tmpM.compose(tmpP, tmpQ, tmpS);
+    if (k === 0) {
+      lantIdx.push(i);
+      bakeInto(solid, lanternStone, tmpM, _bc.set(0x9a9890));
+      bakeInto(glow, lanternFire, tmpM, _bc.setRGB(1.6, 0.85, 0.35));
+    } else if (k === 1) bakeInto(solid, logGeo, tmpM, _bc.set(0x5a4434));
+    else {
+      bakeInto(solid, mushStem, tmpM, _bc.set(0xd8e0d0));
+      bakeInto(glow, mushCap, tmpM, _bc.setHSL(0.45 + P[i * 6 + 5] * 0.35, 1, 0.55).multiply(capMat.color).multiplyScalar(1.6));
+    }
+  }
+  if (solid.length) g.add(new THREE.Mesh(mergeGeometries(solid), propMat));
+  if (glow.length) g.add(new THREE.Mesh(mergeGeometries(glow), glowPropMat));
+  // lantern light on the ground without a real light: a warm additive glow disc
+  for (const i of lantIdx) {
+    const d = new THREE.Mesh(glowDiscGeo, glowDiscMat);
+    d.position.set(P[i * 6], P[i * 6 + 1] + 0.06, P[i * 6 + 2]);
+    d.layers.set(1);
+    g.add(d);
+  }
+  freeze(g);
+  // crystals animate, so they live in their own (non-frozen) group – ids must match python
+  const cg = new THREE.Group();
   let ci = 0;
   g.userData.crystals = [];
   for (let i = 0; i < np_; i++) {
@@ -568,13 +565,15 @@ function buildBase(c) {
     m.position.set(P[i * 6], P[i * 6 + 1] + 0.7, P[i * 6 + 2]);
     m.userData = { y: P[i * 6 + 1], ph: P[i * 6 + 5] * 6.28 };
     m.scale.setScalar(1.4);
-    g.add(m);
+    cg.add(m);
     crystals.set(cid, m);
     g.userData.crystals.push(cid);
   }
+  g.userData.crystalGroup = cg;
+  scene.add(cg);
   g.userData.sakura = pine.map((i) => new THREE.Vector3(T[i * 7], T[i * 7 + 1] + T[i * 7 + 3] * 0.75, T[i * 7 + 2]));
-  g.userData.lanterns = byKind[0].map((i) => new THREE.Vector3(P[i * 6], P[i * 6 + 1] + 0.92, P[i * 6 + 2]));
-  // foliage strokes
+  g.userData.lanterns = lantIdx.map((i) => new THREE.Vector3(P[i * 6], P[i * 6 + 1] + 0.92, P[i * 6 + 2]));
+  // foliage strokes (full-resolution stroke layer)
   if (c.leafPos.length) {
     const lg = new THREE.BufferGeometry();
     lg.setAttribute('position', new THREE.BufferAttribute(c.leafPos, 3));
@@ -582,47 +581,78 @@ function buildBase(c) {
     lg.computeBoundingSphere();
     const leaves = new THREE.LineSegments(lg, leafMat);
     leaves.userData.tree = true; leaves.visible = cfg.trees;
+    leaves.layers.set(1);
+    leaves.matrixAutoUpdate = false;
     g.add(leaves);
   }
   scene.add(g);
   return g;
 }
 
+// grass: int16 positions relative to the chunk (scaled back by the object's matrix),
+// split into four 16 m quadrants so the frustum culls them separately
 function buildGrass(c) {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(c.grassPos, 3));
-  geo.setAttribute('acol', new THREE.BufferAttribute(c.grassCol, 4, true));
-  geo.computeBoundingSphere();
-  const ls = new THREE.LineSegments(geo, grassMat);
-  ls.userData.count = c.grassPos.length / 3;
-  setGrassRange(ls);
-  scene.add(ls);
-  return ls;
+  const g = new THREE.Group();
+  const M = c.grassMeta;
+  let off = 0;
+  for (let q = 0; q < 4; q++) {
+    const n = M[6 + q];
+    if (n < 2) { off += n; continue; }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(c.grassPos.subarray(off * 3, (off + n) * 3), 3, true));
+    geo.setAttribute('acol', new THREE.BufferAttribute(c.grassCol.subarray(off * 4, (off + n) * 4), 4, true));
+    geo.computeBoundingSphere();
+    const ls = new THREE.LineSegments(geo, grassMat);
+    ls.position.set(M[0], M[1], M[2]);
+    ls.scale.set(M[3], M[4], M[5]);
+    ls.layers.set(1);
+    ls.userData.count = n;
+    ls.userData.center = new THREE.Vector3(M[0] + (q % 2 ? 8 : -8), M[1], M[2] + (q > 1 ? 8 : -8));
+    ls.matrixAutoUpdate = false; ls.updateMatrix();
+    setGrassRange(ls);
+    g.add(ls);
+    off += n;
+  }
+  scene.add(g);
+  return g;
 }
-function setGrassRange(ls, dist = ls.userData.dist ?? 0) {
-  ls.userData.dist = dist;
+function setGrassRange(o, dist) {
+  if (o.isGroup) { for (const ls of o.children) setGrassRange(ls, dist); return; }
+  if (dist !== undefined) {
+    // distance of this quadrant (not the whole chunk) to the hero
+    dist = Math.hypot(o.userData.center.x - state.x, o.userData.center.z - state.z);
+    o.userData.dist = dist;
+  }
+  dist = o.userData.dist ?? 0;
   // blades are shuffled, so a prefix is an even thinning: full density nearby, sparse far away
   const lod = dist < 18 ? 1.0 : dist < 32 ? 0.55 : 0.3;
-  const n = Math.floor(ls.userData.count / 2 * cfg.grass * lod) * 2;
-  ls.geometry.setDrawRange(0, n);
+  const n = Math.floor(o.userData.count / 2 * cfg.grass * lod) * 2;
+  o.geometry.setDrawRange(0, n);
 }
 
 function disposeObj(o) {
   if (!o) return;
   if (o.userData.crystals) for (const cid of o.userData.crystals) crystals.delete(cid);
+  if (o.userData.crystalGroup) scene.remove(o.userData.crystalGroup);
   scene.remove(o);
   o.traverse((m) => {
-    if (m.geometry && !rockGeos.includes(m.geometry) && !protoGeos.has(m.geometry)) m.geometry.dispose();
+    if (m.geometry && m.geometry !== glowDiscGeo && !rockGeos.includes(m.geometry) && !protoGeos.has(m.geometry)) m.geometry.dispose();
     if (m.isInstancedMesh) m.dispose();
   });
 }
 
-function onChunk(c) {
-  const k = key(c.cx, c.cz);
-  const e = chunks.get(k);
-  if (!e) return;
-  if (c.kind === 'base') { e.base = buildBase(c); e.heights = c.height; }
-  else { e.grass = buildGrass(c); }
+// chunks arrive in bursts from the worker; build them a few milliseconds per frame
+const buildQueue = [];
+function onChunk(c) { buildQueue.push(c); if (gameMode === 'loading') buildSome(1e9); }
+function buildSome(budgetMs) {
+  const t0 = performance.now();
+  while (buildQueue.length && performance.now() - t0 < budgetMs) {
+    const c = buildQueue.shift();
+    const e = chunks.get(key(c.cx, c.cz));
+    if (!e) continue;
+    if (c.kind === 'base') { if (!e.base) { e.base = buildBase(c); e.heights = c.height; } }
+    else if (!e.grass) e.grass = buildGrass(c);
+  }
 }
 
 function heightAt(x, z) {
@@ -973,6 +1003,7 @@ const state = window.AW.state = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, attackT: -
 let pendingEvents = [];
 window.AW.dragon = () => dragonState;
 window.AW.ev = (e) => pendingEvents.push(e);
+window.AW.renderer = renderer;
 let gameMode = 'loading';  // loading | menu | play
 let choice = 0;
 worker.onerror = (e) => fail(e.message || 'worker error');
@@ -1552,6 +1583,7 @@ function frame(nowMs) {
   }
   chunkT += dt;
   if (chunkT > 0.4) { chunkT = 0; updateChunks(state.x, state.z); }
+  buildSome(cfg.buildMs ?? 4);
   if (gameMode === 'loading') { composer.render(); return; }
 
   // ---- extrapolated hero position
