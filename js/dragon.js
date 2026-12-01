@@ -22,12 +22,14 @@ function strokeMat(color) {
 }
 
 export class Dragon {
-  constructor(scene) {
+  // hue: null = the pale blue-white dragon; a number (0..1) gives a coloured clone
+  constructor(scene, hue = null) {
     this.scene = scene;
-    const skin = std(0xeef5ff, 0x4a6a92, 0.9);
+    const tint = (l, s2 = 0.6) => new THREE.Color().setHSL(hue, s2, l);
+    const skin = hue === null ? std(0xeef5ff, 0x4a6a92, 0.9) : std(tint(0.72), tint(0.3, 0.7), 0.9);
     const belly = std(0xfff6e6, 0x5a5040, 0.7);
     const ivory = std(0xf3e6c4, 0x3a3020, 0.5);
-    const fin = std(0xbfe0ff, 0x4a7ab0, 1.0, { side: THREE.DoubleSide });
+    const fin = hue === null ? std(0xbfe0ff, 0x4a7ab0, 1.0, { side: THREE.DoubleSide }) : std(tint(0.62, 0.8), tint(0.35, 0.8), 1.0, { side: THREE.DoubleSide });
     this.root = new THREE.Group();
     scene.add(this.root);
     // ---------------------------------------------------------------- body
@@ -160,7 +162,7 @@ export class Dragon {
       }
     }
     const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wpts, 3));
-    this.whiskers = new THREE.LineSegments(wg, strokeMat(0xcfe8ff));
+    this.whiskers = new THREE.LineSegments(wg, strokeMat(hue === null ? 0xcfe8ff : tint(0.8, 0.9)));
     head.add(this.whiskers);
     const mpts = [];
     for (let k = 0; k < 160; k++) {
@@ -171,7 +173,7 @@ export class Dragon {
       mpts.push(st.x, st.y, st.z, en.x, en.y, en.z);
     }
     const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.Float32BufferAttribute(mpts, 3));
-    head.add(new THREE.LineSegments(mg, strokeMat(0xb9dcff)));
+    head.add(new THREE.LineSegments(mg, strokeMat(hue === null ? 0xb9dcff : tint(0.75, 0.9))));
     head.scale.setScalar(1.35 * SCALE);
     this.root.add(head);
 
@@ -253,4 +255,8 @@ export class Dragon {
   }
 
   mouth() { return this.mouthGlow.getWorldPosition(new THREE.Vector3()); }
+
+  setVisible(v) { this.root.visible = v; this.shadow.visible = v; }
+
+  dispose() { this.scene.remove(this.root); this.scene.remove(this.shadow); }
 }

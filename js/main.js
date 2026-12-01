@@ -6,14 +6,15 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js?v=240';
-import { Sound } from './audio.js?v=240';
-import { Dragon } from './dragon.js?v=240';
-import { Clouds } from './clouds.js?v=240';
-import { Net } from './net.js?v=240';
-import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=240';
+import { AsciiPass, makeAtlas } from './ascii.js?v=250';
+import { Sound } from './audio.js?v=250';
+import { Dragon } from './dragon.js?v=250';
+import { Clouds } from './clouds.js?v=250';
+import { Net } from './net.js?v=250';
+import { Caster } from './caster.js?v=250';
+import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=250';
 
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -32,7 +33,7 @@ const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) {
   document.body.classList.add('touch');
-  $('help').textContent = 'левая половина — джойстик (до края — бег)\nправая — повернуть камеру\n⚔ удар  ⤒ прыжок  » рывок  ⚒ оружие\n◎ вид камеры   ☾ день/ночь\nM карта   ≡ герой   ? скрыть';
+  $('help').textContent = 'левая половина — джойстик (до края — бег)\nправая — повернуть камеру\n⚔ удар  ✸ тяжёлый  ✦ приём  🛡 блок (держать)\n↺ перекат  ⤒ прыжок  ⚒ оружие  🐉 дракон\n◎ вид камеры   ☾ день/ночь   M карта   ≡ герой';
   document.querySelector('.keys').textContent = 'нажмите на карточку, затем «Начать»';
 }
 const store = {
@@ -427,7 +428,31 @@ function branchGeometry(B) {
   g.computeBoundingSphere();
   return g;
 }
-const protoGeos = new Set([lanternStone, lanternFire, logGeo, mushStem, mushCap]);
+// crystals: small, bright, faceted hexagonal prisms with pointed caps
+const crystalGeo = merge([
+  new THREE.CylinderGeometry(0.09, 0.09, 0.3, 6),
+  new THREE.ConeGeometry(0.09, 0.14, 6).translate(0, 0.22, 0),
+  new THREE.ConeGeometry(0.09, 0.14, 6).rotateX(Math.PI).translate(0, -0.22, 0),
+]);
+const crystalMats = [[0.5, 2.6, 2.8], [2.2, 0.9, 2.8], [2.8, 2.2, 0.6]].map((c) => new THREE.MeshBasicMaterial({ color: new THREE.Color(...c) }));
+const crystals = window.AW.crystals = new Map();      // cid -> mesh
+const crystalTaken = new Map();  // cid -> time taken (respawn after 90 s)
+function takeCrystal(cid) {
+  crystalTaken.set(cid, performance.now() / 1000);
+  const m = crystals.get(cid);
+  if (m) { m.visible = false; burst(m.position.x, m.position.y, m.position.z, 30, 0.8, 2.2, 2.6, 4, 0.05); }
+}
+function updateCrystals(t) {
+  for (const [cid, m] of crystals) {
+    const tk = crystalTaken.get(cid);
+    if (tk !== undefined && t - tk > 90) crystalTaken.delete(cid);
+    m.visible = !crystalTaken.has(cid);
+    if (!m.visible) continue;
+    m.rotation.y = t * 1.4 + m.userData.ph;
+    m.position.y = m.userData.y + 0.7 + Math.sin(t * 2 + m.userData.ph) * 0.1;
+  }
+}
+const protoGeos = new Set([lanternStone, lanternFire, logGeo, mushStem, mushCap, crystalGeo]);
 const barkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, emissive: 0x18100c });
 
 // =================================================================== chunks
@@ -504,6 +529,20 @@ function buildBase(c) {
   inst(logGeo, logMat, byKind[1]);
   inst(mushStem, stemMat, byKind[2], 1.2);
   inst(mushCap, capMat, byKind[2], 1.2, (i) => new THREE.Color().setHSL(0.45 + P[i * 6 + 5] * 0.35, 1, 0.55).multiplyScalar(1.6));
+  // crystals – ids must match python: chunk + index among crystal props
+  let ci = 0;
+  g.userData.crystals = [];
+  for (let i = 0; i < np_; i++) {
+    if ((P[i * 6 + 3] | 0) !== 4) continue;
+    const cid = `${c.cx}_${c.cz}_${ci++}`;
+    const m = new THREE.Mesh(crystalGeo, crystalMats[ci % 3]);
+    m.position.set(P[i * 6], P[i * 6 + 1] + 0.7, P[i * 6 + 2]);
+    m.userData = { y: P[i * 6 + 1], ph: P[i * 6 + 5] * 6.28 };
+    m.scale.setScalar(1.4);
+    g.add(m);
+    crystals.set(cid, m);
+    g.userData.crystals.push(cid);
+  }
   g.userData.sakura = pine.map((i) => new THREE.Vector3(T[i * 7], T[i * 7 + 1] + T[i * 7 + 3] * 0.75, T[i * 7 + 2]));
   g.userData.lanterns = byKind[0].map((i) => new THREE.Vector3(P[i * 6], P[i * 6 + 1] + 0.92, P[i * 6 + 2]));
   // foliage strokes
@@ -541,6 +580,7 @@ function setGrassRange(ls, dist = ls.userData.dist ?? 0) {
 
 function disposeObj(o) {
   if (!o) return;
+  if (o.userData.crystals) for (const cid of o.userData.crystals) crystals.delete(cid);
   scene.remove(o);
   o.traverse((m) => {
     if (m.geometry && !rockGeos.includes(m.geometry) && !protoGeos.has(m.geometry)) m.geometry.dispose();
@@ -625,6 +665,7 @@ scene.add(blob);
 
 // =================================================================== dragon + light orbs
 const dragon = new Dragon(scene);
+const myCaster = new Caster(scene, 0.5);
 const clouds = new Clouds(scene, 45);
 const orbs = new Map();     // id -> { p, target }
 const OMAX = 24, OB = 10;
@@ -661,17 +702,18 @@ function updateOrbs(dt, t) {
   if (first && QUALITY[quality].lights > 0) { orbLight.position.copy(first); orbLight.intensity = 7 + Math.sin(t * 20) * 1.2; }
   else orbLight.intensity = 0;
 }
-function syncOrbs(list) {
+// prefix keeps my orbs ('l:') and each remote player's orbs ('r<id>:') apart
+function syncOrbs(list, prefix = 'l:') {
   const seen = new Set();
   for (let i = 0; i < list.length; i += 4) {
-    const id = list[i];
+    const id = prefix + list[i];
     seen.add(id);
     let o = orbs.get(id);
     const p = new THREE.Vector3(list[i + 1], list[i + 2], list[i + 3]);
-    if (!o) { o = { p: p.clone(), target: p, seed: Math.random() * 10 }; orbs.set(id, o); }
+    if (!o) { o = { p: p.clone(), target: p, seed: Math.random() * 10, local: prefix === 'l:' }; orbs.set(id, o); }
     else o.target = p;
   }
-  for (const id of [...orbs.keys()]) if (!seen.has(id)) orbs.delete(id);
+  for (const id of [...orbs.keys()]) if (id.startsWith(prefix) && !seen.has(id)) orbs.delete(id);
 }
 function burst(x, y, z, n, r, g, b, speed, size = 0.07) {
   for (let i = 0; i < n; i++) {
@@ -683,15 +725,16 @@ function burst(x, y, z, n, r, g, b, speed, size = 0.07) {
 // =================================================================== FX
 // slash crescent
 const slashGeo = new THREE.RingGeometry(0.55, 2.5, 48, 4, 0, Math.PI * 1.35).rotateX(-Math.PI / 2);
+const spinGeo = new THREE.RingGeometry(0.55, 2.5, 72, 4, 0, Math.PI * 2).rotateX(-Math.PI / 2);
 function slashMaterial(edge, core) {
   return fxBlend(new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
-    uniforms: { uP: { value: 0 }, uEdge: { value: edge }, uCore: { value: core } },
+    uniforms: { uP: { value: 0 }, uEdge: { value: edge }, uCore: { value: core }, uSpan: { value: 1.35 } },
     vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `uniform float uP; uniform vec3 uEdge, uCore; varying vec3 vP;
+    fragmentShader: `uniform float uP, uSpan; uniform vec3 uEdge, uCore; varying vec3 vP;
       void main(){
         float ang = atan(-vP.z, vP.x); if (ang < 0.0) ang += 6.2831853;
-        float a = ang / (3.14159265 * 1.35);
+        float a = ang / (3.14159265 * uSpan);
         float r = (length(vP.xz) - 0.55) / 1.95;
         float head = uP * 1.25;
         float tail = head - 0.55;
@@ -706,19 +749,29 @@ function slashMaterial(edge, core) {
   }));
 }
 const slashes = [];
-function spawnSlash(h, dir, dur, reach = 2.5) {
+// opts: { heavy, spin, thrust } – light swings are flat arcs, heavy ones chop
+// down steeply and glow brighter, spins draw a full ring, thrusts a long narrow streak
+function spawnSlash(h, dir, dur, reach = 2.5, opts = {}) {
   const m = slashMaterial(h.slashColor, h.slashCore);
-  const o = new THREE.Mesh(slashGeo, m);
+  const o = new THREE.Mesh(opts.spin ? spinGeo : slashGeo, m);
+  if (opts.spin) m.uniforms.uSpan.value = 2.0;
   const holder = new THREE.Group();
   holder.add(o);
   holder.position.copy(h.root.position).add(new THREE.Vector3(0, 1.05, 0));
   holder.rotation.y = h.root.rotation.y;
-  // start behind-right, sweep across the front; mirrored for back-swings
-  o.rotation.set(0, dir > 0 ? -Math.PI * 0.18 : Math.PI * 1.18, dir > 0 ? 0.32 : -0.32);
-  if (dir < 0) o.scale.set(1, -1, 1);
-  holder.scale.setScalar(reach / 2.5);
+  if (opts.thrust) {
+    o.rotation.set(0, -Math.PI * 0.18 - 0.2, 0);
+    o.scale.set(0.25, 1, 1.0);
+  } else {
+    // start behind-right, sweep across the front; mirrored for back-swings
+    const tilt = opts.heavy ? 1.05 : 0.32;
+    o.rotation.set(0, dir > 0 ? -Math.PI * 0.18 : Math.PI * 1.18, dir > 0 ? tilt : -tilt);
+    if (dir < 0) o.scale.set(1, -1, 1);
+  }
+  holder.scale.setScalar(reach / 2.5 * (opts.heavy ? 1.12 : 1));
+  if (opts.heavy) { m.uniforms.uEdge.value = h.slashColor.clone().multiplyScalar(1.5); }
   scene.add(holder);
-  slashes.push({ holder, m, t: 0, dur: dur + 0.12 });
+  slashes.push({ holder, m, t: 0, dur: dur + 0.12, rig: h });
 }
 
 // generic particles (sparks, droplets, grass bits, leaves) – raw additive points
@@ -812,6 +865,36 @@ function spawnRipple(x, z) {
   ripples.push({ o, m, t: 0 });
 }
 
+function attackFx(rig, info, x, z, yaw, local) {
+  const [kind, combo, spin, thrust, dir, dur, reach] = info;
+  spawnSlash(rig, dir, dur, reach, { heavy: kind !== 'light' && !spin && !thrust, spin: !!spin, thrust: !!thrust });
+  const d = Math.hypot(x - state.x, z - state.z), vol = local ? 1 : Math.max(0, 1 - d / 40);
+  if (vol > 0) {
+    const heavyish = kind !== 'light' || combo === 2;
+    sound.play(heavyish ? 'swoosh' : (rig.kind ? 'whoosh_m' : 'whoosh_s'), vol, heavyish ? 0.75 : 1.0, dur * 0.25);
+    sound.play(rig.kind ? 'gear' : 'cloth', 0.35 * vol);
+  }
+  // the blade's wind flattens a fan of grass in front of the hero
+  const span = spin ? Math.PI : 1.2;
+  for (let a = -span; a <= span; a += 0.25) {
+    const dx = Math.sin(yaw + a), dz = Math.cos(yaw + a);
+    for (let r = 0.8; r < reach + 0.3; r += 0.7) trample(x + dx * r, z + dz * r, 0.6, dx, dz, 0.9, false);
+  }
+  if (local) {
+    const gy = Math.max(heightAt(x, z) ?? state.y, 0);
+    for (let i = 0; i < 24; i++) {
+      const a = (Math.random() - 0.5) * span * 2, rr = 0.8 + Math.random() * reach * 0.7;
+      const dx = Math.sin(yaw + a), dz = Math.cos(yaw + a);
+      emit(x + dx * rr, gy + 0.25, z + dz * rr, dx * 2, 2 + Math.random() * 3, dz * 2, 0.7 + Math.random() * 0.6, 0.25, 0.75, 0.45, 0.05, 6, 0.95);
+    }
+  }
+}
+function feed(text) {
+  const el = document.createElement('div');
+  el.textContent = text;
+  $('feed').prepend(el);
+  setTimeout(() => el.remove(), 6000);
+}
 function swingSound(h) {
   const w = h.weaponInfo || {}, d = state.attackDur;
   if (h.kind === 'samurai') {
@@ -874,7 +957,8 @@ worker.onmessage = (ev) => {
     const s = m.state, now = performance.now() / 1000;
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
-    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, parried: s[30], time: now });
+    Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, parried: s[30],
+      stamina: s[31], block: s[32] > 0.5, dodgeT: s[33], actKind: s[34] | 0, combo: s[35] | 0, energy: s[36], stun: s[37] > 0.5, time: now });
     dragonState.p.set(s[20], s[21], s[22]); dragonState.v.set(s[23], s[24], s[25]); dragonState.mode = s[26];
     if (m.balls) syncOrbs(m.balls);
     for (const c of m.chunks) onChunk(c);
@@ -892,26 +976,48 @@ function handleCues(cues) {
   if (!cues) return;
   const h = heroes[state.hero];
   for (const c of cues.split(',')) {
-    if (c === 'slash') {
-      net.sendAction(['slash', state.attackDir, state.attackDur, state.reach]);
-      spawnSlash(h, state.attackDir, state.attackDur, state.reach);
-      swingSound(h);
-      // the blade's wind flattens a fan of grass in front of the hero
-      for (let a = -1.2; a <= 1.2; a += 0.2) {
-        const dx = Math.sin(state.yaw + a), dz = Math.cos(state.yaw + a);
-        for (let r = 0.8; r < state.reach + 0.3; r += 0.6) trample(state.x + dx * r, state.z + dz * r, 0.6, dx, dz, 0.9, false);
-      }
-      if (h.weaponInfo && h.weaponInfo.heavy) setTimeout(() => shockwave(state.x + Math.sin(state.yaw) * 1.6, state.z + Math.cos(state.yaw) * 1.6), state.attackDur * 600);
-      // sparks + cut grass flying
-      const fwd = new THREE.Vector3(Math.sin(state.yaw), 0, Math.cos(state.yaw));
-      for (let i = 0; i < 40; i++) {
-        const a = (Math.random() - 0.5) * 2.4;
-        const dx = Math.sin(state.yaw + a), dz = Math.cos(state.yaw + a);
-        const r = 0.8 + Math.random() * 1.8;
-        const gy = heightAt(state.x + dx * r, state.z + dz * r) ?? state.y;
-        emit(state.x + dx * r, Math.max(gy, 0) + 0.25, state.z + dz * r, dx * 2 + fwd.x, 2 + Math.random() * 3, dz * 2 + fwd.z, 0.7 + Math.random() * 0.6, 0.25, 0.75, 0.45, 0.05, 6, 0.95);
-      }
-      for (let i = 0; i < 14; i++) emit(state.x + fwd.x * 1.4, state.y + 1.1, state.z + fwd.z * 1.4, (Math.random() - 0.5) * 6, Math.random() * 4, (Math.random() - 0.5) * 6, 0.35, h.slashColor.r * 3, h.slashColor.g * 3, h.slashColor.b * 3, 0.05, 4, 0.9);
+    const p = c.split(':');
+    if (p[0] === 'light' || p[0] === 'heavy' || p[0] === 'special') {
+      const thrust = p[0] === 'special' && state.hero === 0 && loadout.weapon[0] === 2;
+      const info = [p[0], +p[1], +p[2], thrust ? 1 : 0, state.attackDir, state.attackDur, state.reach];
+      net.sendAction(['atk', ...info]);
+      attackFx(h, info, state.x, state.z, state.yaw, true);
+    } else if (p[0] === 'hit') {
+      // our blow connected: tell the target (it decides block / dodge / damage)
+      const [, id, dmg, kx, kz, stun, kind, ax, az] = p;
+      net.sendAction(['hit', +id, +dmg, +kx, +kz, +stun, kind, +ax, +az]);
+      const r = remotes.get(+id);
+      if (r && r.pos) burst(r.pos.x, r.pos.y + 1.1, r.pos.z, 18, 2.4, 0.6, 0.4, 4, 0.05);
+      sound.play('impact_thud', 0.6, 1.2);
+    } else if (p[0] === 'slam') {
+      shockwave(+p[1], +p[2]); net.sendAction(['slam', +p[1], +p[2]]);
+    } else if (p[0] === 'perfect') {
+      net.sendAction(['parried', +p[1]]);
+      burst(state.x + Math.sin(state.yaw), state.y + 1.2, state.z + Math.cos(state.yaw), 50, 2.6, 2.4, 1.6, 7, 0.06);
+      sound.play('impact_metal', 1.0, 1.6); toast('Идеальное парирование!');
+    } else if (p[0] === 'blocked') {
+      burst(state.x + Math.sin(state.yaw) * 0.8, state.y + 1.2, state.z + Math.cos(state.yaw) * 0.8, 24, 2.2, 1.8, 1.0, 5, 0.05);
+      sound.play('impact_metal', 0.85, 1.1); net.sendAction(['clang']);
+    } else if (p[0] === 'evade') { toast('Уклонение');
+    } else if (p[0] === 'hurtp') {
+      burst(state.x, state.y + 1.1, state.z, 30, 2.4, 0.4, 0.3, 5, 0.05);
+      sound.play('hurt', 0.9, state.hero ? 0.9 : 1.05); sound.play('impact_thud', 0.7, 1.0);
+      $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on');
+      shake = 0.3;
+    } else if (p[0] === 'stunned') { toast('Оглушён!');
+    } else if (p[0] === 'guardbreak') { toast('Защита пробита');
+    } else if (p[0] === 'tired') { toast('Мало выносливости');
+    } else if (p[0] === 'guard') { sound.play(state.hero ? 'gear' : 'cloth', 0.45, 1.2);
+    } else if (p[0] === 'killedby') {
+      const r = remotes.get(+p[1]);
+      net.sendAction(['kill', +p[1]]);
+      feed(`${r ? r.nick : 'Противник'} победил ${net.nick || 'вас'}`);
+    } else if (p[0] === 'crystal') {
+      takeCrystal(p[1], true);
+      net.sendAction(['taken', p[1]]);
+      sound.play('orb', 0.6, 1.6);
+      if (p[2] === '1') toast('Кастер снова жив!');
+    } else if (p[0] === 'casterdied') { toast('Кастер угас — найдите кристалл!');
     } else if (c === 'roar') {
       // no voice: a deep rush of air as the dragon turns
       sound.play('swoosh', 0.8, 0.38); sound.play('orb', 0.3, 0.45, 0.15);
@@ -979,45 +1085,76 @@ function handleCues(cues) {
 // =================================================================== online (Photon)
 const net = new Net();
 window.AW.net = net;
+window.AW.remotes = remotes;
 const remotes = new Map();   // actorNr -> remote hero
 const tmpProj = new THREE.Vector3();
+// every player gets their own colour for the caster and the dragon clone
+function hueFor(id) { return ((id * 0.618034) % 1 + 1) % 1; }
+// whole-body motion that the limb animation cannot express: dodge roll, spin attacks
+function applyRootMotion(rig, s, t) {
+  if (s.dodgeT >= 0 && s.dodgeT < 0.45) {
+    rig.root.rotation.x = (s.dodgeT / 0.45) * Math.PI * 2;
+    rig.root.position.y += Math.sin(s.dodgeT / 0.45 * Math.PI) * 0.35;
+  }
+  if (s.spin && s.attackT >= 0) rig.root.rotation.y += Math.min(1, s.attackT / (s.attackDur * 0.85)) * Math.PI * 2;
+}
 function makeRemote(kind, armor) {
   const rig = kind ? buildKnight(armor) : buildSamurai();
   scene.add(rig.root);
   const tag = document.createElement('div');
   tag.className = 'tag';
   $('tags').appendChild(tag);
-  return { rig, kind, armor, weapon: -1, pos: null, target: new THREE.Vector3(), yaw: 0, tyaw: 0, s: {}, tag, nick: '' };
+  return { rig, kind, armor, weapon: -1, pos: null, target: new THREE.Vector3(), yaw: 0, tyaw: 0, s: {}, tag, nick: '', caster: null, dragon: null, dragonObj: null };
 }
 function dropRemote(id) {
   const r = remotes.get(id);
   if (!r) return;
   scene.remove(r.rig.root);
   r.tag.remove();
+  if (r.caster) r.caster.dispose(scene);
+  if (r.dragonObj) r.dragonObj.dispose();
+  syncOrbs([], 'r' + id + ':');
   remotes.delete(id);
   updateNetHud();
 }
 // state layout shared by sender and receivers
 function packState() {
-  return [state.x, state.y, state.z, state.yaw, state.speed, state.walk, state.attackT, state.attackDir, state.attackDur,
+  const d = dragonState;
+  const a = [state.x, state.y, state.z, state.yaw, state.speed, state.walk, state.attackT, state.attackDir, state.attackDur,
     state.air ? 1 : 0, state.vy, state.landT, state.dash, state.hero, loadout.weapon[state.hero], loadout.armor,
-    state.hp ?? 100, state.down ? 1 : 0, state.hurtT ?? 9, state.depth];
+    state.hp ?? 100, state.down ? 1 : 0, state.hurtT ?? 9, state.depth,
+    state.block ? 1 : 0, state.dodgeT ?? -1, state.actKind ?? -1, state.energy ?? 100, state.stun ? 1 : 0, curSpin(), curThrust(),
+    d.mode, d.p.x, d.p.y, d.p.z, d.v.x, d.v.y, d.v.z];
+  // my hunting dragon's orbs (others see them, only I can be hit)
+  let n = 0;
+  for (const o of orbs.values()) { if (o.local && n < 8) { a.push(o.p.x, o.p.y, o.p.z); n++; } }
+  return a;
 }
+function curSpin() { const w = state.hero ? [0, 0, 0, 1] : [0, 1, 0, 0]; return state.actKind === 2 && w[loadout.weapon[state.hero]] ? 1 : 0; }
+function curThrust() { return state.actKind === 2 && state.hero === 0 && loadout.weapon[0] === 2 ? 1 : 0; }
 net.onState = (id, nick, a) => {
   const kind = a[13] | 0, weapon = a[14] | 0, armor = a[15] | 0;
   let r = remotes.get(id);
+  if (r) r.id = id;
   if (r && (r.kind !== kind || (kind === 1 && r.armor !== armor))) { dropRemote(id); r = null; }
-  if (!r) { r = makeRemote(kind, armor); remotes.set(id, r); updateNetHud(); }
+  if (!r) { r = makeRemote(kind, armor); r.id = id; remotes.set(id, r); updateNetHud(); }
   if (r.weapon !== weapon) { equip(r.rig, weapon); r.weapon = weapon; }
   if (r.nick !== nick) { r.nick = nick; r.tag.textContent = nick; updateNetHud(); }
   r.target.set(a[0], a[1], a[2]);
   if (!r.pos) r.pos = r.target.clone();
+  if (!r.caster) r.caster = new Caster(scene, hueFor(id));
   r.tyaw = a[3];
   r.s = { speed: a[4], walk: a[5], attackT: a[6], attackDir: a[7], attackDur: a[8], air: a[9] > 0.5, vy: a[10], landT: a[11],
-    dash: a[12] > 0.5, hp: a[16], down: a[17] > 0.5, hurtT: a[18], depth: a[19] };
+    dash: a[12] > 0.5, hp: a[16], down: a[17] > 0.5, hurtT: a[18], depth: a[19],
+    block: a[20] > 0.5, dodgeT: a[21], actKind: a[22] | 0, energy: a[23], stun: a[24] > 0.5, spin: a[25] > 0.5, thrust: a[26] > 0.5 };
+  r.dragon = { mode: a[27], p: new THREE.Vector3(a[28], a[29], a[30]), v: new THREE.Vector3(a[31], a[32], a[33]) };
+  const ol = [];
+  for (let i = 34, k = 0; i + 2 < a.length; i += 3, k++) ol.push(k, a[i], a[i + 1], a[i + 2]);
+  syncOrbs(ol, 'r' + id + ':');
   r.walk0 = a[5]; r.tWalk = performance.now();
 };
 net.onAction = (id, a) => {
+  if (netAction(id, a)) return;
   const r = remotes.get(id);
   if (!r || !r.pos) return;
   const d = Math.hypot(r.pos.x - state.x, r.pos.z - state.z), vol = Math.max(0, 1 - d / 40);
@@ -1030,8 +1167,34 @@ net.onAction = (id, a) => {
     trample(r.pos.x, r.pos.z, 1.1, 0, 0, 1, true);
   } else if (a[0] === 'dash') {
     if (vol > 0) sound.play('swoosh', 0.5 * vol, 1.25);
+  } else if (a[0] === 'atk') {
+    attackFx(r.rig, a.slice(1), r.pos.x, r.pos.z, r.yaw, false);
+  } else if (a[0] === 'slam') {
+    shockwave(a[1], a[2]);
+  } else if (a[0] === 'clang') {
+    if (vol > 0) sound.play('impact_metal', 0.7 * vol, 1.1);
+    burst(r.pos.x, r.pos.y + 1.2, r.pos.z, 18, 2.2, 1.8, 1.0, 4, 0.05);
   }
 };
+// actions that do not need the sender to be visible yet
+function netAction(id, a) {
+  const me = net.myActorNr();
+  if (a[0] === 'hit' && a[1] === me) {
+    // [hit, target, dmg, kx, kz, stun, kind, ax, az]
+    pendingEvents.push(`dmg:${a[2]}:${a[3]}:${a[4]}:${a[5]}:${id}:${a[7]}:${a[8]}`);
+  } else if (a[0] === 'parried' && a[1] === me) {
+    pendingEvents.push('stagger');
+    toast('Ваш удар парирован!');
+  } else if (a[0] === 'taken') {
+    pendingEvents.push('taken:' + a[1]);
+    takeCrystal(a[1]);
+  } else if (a[0] === 'kill') {
+    const killer = a[1] === me ? (net.nick || 'Вы') : (remotes.get(a[1])?.nick || 'кто-то');
+    const victim = remotes.get(id)?.nick || 'игрок';
+    feed(`${killer} победил ${victim}`);
+  } else return false;
+  return true;
+}
 net.onLeave = (id) => dropRemote(id);
 net.onStatus = () => updateNetHud();
 function updateNetHud() {
@@ -1060,6 +1223,14 @@ function updateRemotes(dt, now) {
     const since = Math.min(0.25, (performance.now() - (r.tWalk || performance.now())) / 1000);
     const s = { ...r.s, walk: (r.walk0 ?? 0) + (r.s.air ? 0 : (r.s.speed || 0) / 0.8 * since) };
     animate(r.rig, s, now);
+    applyRootMotion(r.rig, s, now);
+    if (r.caster) r.caster.update(dt, now, r.pos.x, r.pos.y, r.pos.z, r.yaw, r.s.energy ?? 100);
+    // their summoned dragon hunts only them – a clone in their colour
+    if (r.dragon && r.dragon.mode > 0.5) {
+      if (!r.dragonObj) r.dragonObj = new Dragon(scene, hueFor(r.id ?? 0));
+      r.dragonObj.setVisible(true);
+      r.dragonObj.update(r.dragon.p, r.dragon.v, dt, now, heightAt);
+    } else if (r.dragonObj) r.dragonObj.setVisible(false);
     if ((r.s.speed || 0) > 0.6 && !r.s.air && (r.s.depth || 0) < 0.05) trample(r.pos.x, r.pos.z, 0.6, 0, 0, 0.7, true);
     // name tag above the head
     tmpProj.set(r.pos.x, r.pos.y + 2.35, r.pos.z).project(camera);
@@ -1100,8 +1271,11 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (gameMode !== 'play') return;
-  const map = { Space: 'jump', KeyJ: 'attack', KeyK: 'dash', KeyL: 'dash' };
+  const map = { Space: 'jump', KeyK: 'dodge', KeyL: 'dodge' };
   if (map[e.code]) pendingEvents.push(map[e.code]);
+  if (e.code === 'KeyJ') strike('light');
+  if (e.code === 'KeyU') strike('heavy');
+  if (e.code === 'KeyE') strike('special');
   if (e.code === 'KeyT') toggleDay();
   if (e.code === 'KeyX') pendingEvents.push('dragon');
   if (e.code === 'Tab') { e.preventDefault(); $('players').classList.toggle('on'); }
@@ -1139,9 +1313,15 @@ document.addEventListener('mousemove', (e) => {
 });
 canvas.addEventListener('mousedown', (e) => {
   if (gameMode !== 'play') return;
-  if (e.button === 2) pendingEvents.push('attack');                 // right button: strike
-  else if (e.button === 0 && !locked()) lockPointer();
+  if (e.button === 2) strike('light');                               // right button: quick strike
+  else if (e.button === 0) { if (!locked()) lockPointer(); else strike('heavy'); }   // left: heavy blow
+  else if (e.button === 1) { e.preventDefault(); mouseBlock = true; }  // middle: guard
 });
+canvas.addEventListener('mouseup', (e) => { if (e.button === 1) mouseBlock = false; });
+let mouseBlock = false, touchBlock = false;
+// attacks are aimed where the camera looks
+function aimYaw() { return Math.atan2(-Math.sin(cam.yaw), -Math.cos(cam.yaw)); }
+function strike(kind) { if (gameMode === 'play') pendingEvents.push(kind + ':' + aimYaw().toFixed(3)); }
 canvas.addEventListener('pointerdown', (e) => {
   if (gameMode !== 'play' || e.pointerType === 'mouse') return;
   if (e.pointerType !== 'mouse' && e.clientX < innerWidth * 0.5 && stick.id === null) {
@@ -1182,8 +1362,15 @@ function touchBtn(id, fn) {
   el.addEventListener('pointerup', () => el.classList.remove('down'));
   el.addEventListener('pointerleave', () => el.classList.remove('down'));
 }
-touchBtn('bAtk', () => pendingEvents.push('attack'));
-touchBtn('bDash', () => pendingEvents.push('dash'));
+touchBtn('bAtk', () => strike('light'));
+touchBtn('bHeavy', () => strike('heavy'));
+touchBtn('bSpec', () => strike('special'));
+{ // block is held, not tapped
+  const b = $('bBlock');
+  b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); touchBlock = true; b.classList.add('down'); });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { touchBlock = false; b.classList.remove('down'); });
+}
+touchBtn('bDash', () => pendingEvents.push('dodge'));
 touchBtn('bJump', () => pendingEvents.push('jump'));
 touchBtn('bX', () => pendingEvents.push('dragon'));
 touchBtn('bT', () => toggleDay());
@@ -1200,8 +1387,6 @@ function moveInput() {
   if (keys.has('KeyW') || keys.has('ArrowUp')) iy += 1;
   if (keys.has('KeyS') || keys.has('ArrowDown')) iy -= 1;
   if (stick.id !== null) { ix += stick.dx; iy -= stick.dy; }
-  if (keys.has('KeyQ')) cam.yaw += 0.03;
-  if (keys.has('KeyE')) cam.yaw -= 0.03;
   const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
   const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw);
   return [rx * ix + fx * iy, rz * ix + fz * iy];
@@ -1307,7 +1492,11 @@ function frame(nowMs) {
     const [mx, mz] = gameMode === 'play' ? moveInput() : [0, 0];
     // Shift (or the stick pushed to the edge) = sprint, and a twice-as-high jump
     const sprint = gameMode === 'play' && (keys.has('ShiftLeft') || keys.has('ShiftRight') || (stick.id !== null && Math.hypot(stick.dx, stick.dy) > 0.92));
-    worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(','), held: sprint ? 1 : 0 });
+    const block = gameMode === 'play' && (keys.has('KeyQ') || keys.has('KeyC') || mouseBlock || touchBlock);
+    const others = [];
+    for (const [id, r] of remotes) if (r.pos && !r.s.down) others.push(id, r.pos.x, r.pos.y, r.pos.z);
+    worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(','),
+      held: (sprint ? 1 : 0) | (block ? 2 : 0), others });
     frame.lastStep = now;
     pendingEvents = [];
     inFlight = true;
@@ -1345,7 +1534,9 @@ function frame(nowMs) {
       if (!state.down) h.root.userData.downT = 0;
       h.root.rotation.x = -1.35 * downK;
       h.root.position.y += 0.25 * downK;
+      state.spin = !!curSpin(); state.thrust = !!curThrust();
       animate(h, state, now);
+      applyRootMotion(h, state, now);
     }
   });
   const hh = heroes[menu ? choice : state.hero].root.position;
@@ -1411,7 +1602,7 @@ function frame(nowMs) {
   for (let i = slashes.length - 1; i >= 0; i--) {
     const s = slashes[i]; s.t += dt;
     s.m.uniforms.uP.value = Math.min(1, s.t / s.dur);
-    s.holder.position.set(hh.x, hh.y + 1.05, hh.z);
+    s.holder.position.copy(s.rig.root.position); s.holder.position.y += 1.05;
     if (s.t > s.dur) { scene.remove(s.holder); s.m.dispose(); slashes.splice(i, 1); }
   }
   for (let i = ripples.length - 1; i >= 0; i--) {
@@ -1443,6 +1634,12 @@ function frame(nowMs) {
   $('parry').classList.toggle('on', hunting);
   if (hunting) $('parry').textContent = `отбито ${state.parried | 0} / 10`;
   $('hpbar').style.width = (state.hp ?? 100) + '%';
+  $('stbar').style.width = (state.stamina ?? 100) + '%';
+  $('enbar').style.width = (state.energy ?? 100) + '%';
+  $('en').classList.toggle('low', (state.energy ?? 100) < 25);
+  myCaster.root.visible = gameMode === 'play';
+  if (gameMode === 'play') myCaster.update(dt, now, hh.x, hh.y, hh.z, state.yaw, state.energy ?? 100);
+  updateCrystals(now);
   $('hp').classList.toggle('low', (state.hp ?? 100) < 35);
   if (gameMode === 'play') net.sendState(dt, packState());
   updateRemotes(dt, now);

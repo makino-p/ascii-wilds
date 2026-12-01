@@ -560,6 +560,43 @@ export function animate(R, s, time) {
     R.lHip.rotation.x = -0.35 * (1 - rec); R.rHip.rotation.x = 0.3 * (1 - rec);
     R.lKnee.rotation.x = 0.35; R.rKnee.rotation.x = 0.25;
   }
+  // heavy attack: big overhead wind-up and a downward chop; thrust specials punch straight forward
+  if (s.attackT >= 0 && s.actKind >= 1) {
+    const t = Math.min(1, s.attackT / s.attackDur);
+    const up = ease(Math.min(1, t / 0.4)), down = ease(Math.max(0, Math.min(1, (t - 0.4) / 0.3)));
+    if (s.actKind === 1 || (w.thrust !== true && !s.spin && s.actKind === 2 && !s.thrust)) {
+      R.rSh.rotation.set(lerp(-0.4, -2.9, up) + 2.2 * down, 0.2, -0.2);
+      R.rEl.rotation.set(-0.3 * (1 - down), 0, 0);
+      R.rHand.rotation.set(0.4 + 0.8 * down, 0, 0);
+      if (twoHand || R.kind === 'samurai') R.lSh.rotation.set(R.rSh.rotation.x, -0.4, 0.2);
+      R.torso.rotation.x = -0.25 * up + 0.5 * down;
+      R.torso.rotation.y = 0;
+    }
+    if (s.thrust) {
+      const k = ease(Math.min(1, t / 0.35)) * (1 - ease(Math.max(0, (t - 0.7) / 0.3)));
+      R.rSh.rotation.set(-1.5 * k - 0.3, 0.1, -0.1); R.rEl.rotation.set(-0.1, 0, 0); R.rHand.rotation.set(1.5 * k, 0, 0);
+      R.lSh.rotation.set(-1.3 * k - 0.3, -0.3, 0.1);
+      R.torso.rotation.set(0.25 * k, 0, 0);
+      R.lHip.rotation.x = -0.6 * k; R.rHip.rotation.x = 0.4 * k;
+    }
+  }
+  // guard: weapon (or shield) raised in front of the body
+  if (s.block) {
+    if (R.kind === 'knight' && R.shield && R.shield.visible) {
+      R.lSh.rotation.set(-1.25, 0.6, 0.1); R.lEl.rotation.set(-1.1, 0, 0);
+      R.rSh.rotation.set(-0.6, 0.3, -0.3); R.rEl.rotation.set(-0.9, 0, 0);
+    } else {
+      R.rSh.rotation.set(-1.35, -0.7, -0.4); R.rEl.rotation.set(-1.2, 0, 0); R.rHand.rotation.set(0.2, 0, 1.2);
+      R.lSh.rotation.set(-1.2, 0.7, 0.3); R.lEl.rotation.set(-1.3, 0, 0);
+    }
+    R.torso.rotation.x = 0.12; R.lKnee.rotation.x += 0.35; R.rKnee.rotation.x += 0.35; R.hips.position.y -= 0.06;
+  }
+  // dodge roll: tuck everything in (the root rotation is applied by the renderer)
+  if (s.dodgeT >= 0 && s.dodgeT < 0.45) {
+    R.lHip.rotation.x = -1.4; R.rHip.rotation.x = -1.2; R.lKnee.rotation.x = 1.9; R.rKnee.rotation.x = 1.8;
+    R.lSh.rotation.set(-1.0, 0, 0.3); R.rSh.rotation.set(-1.0, 0, -0.3); R.torso.rotation.x = 0.6;
+  }
+  if (s.stun) { R.head.rotation.z = Math.sin(time * 9) * 0.25; R.torso.rotation.z = Math.sin(time * 6) * 0.12; }
   // jump: tuck the legs on the way up, reach down before touching the ground
   if (s.air) {
     const up = Math.max(-1, Math.min(1, (s.vy || 0) / 4));

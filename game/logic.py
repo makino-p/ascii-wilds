@@ -10,6 +10,7 @@ import math
 import numpy as np
 
 from .world3d import World, CHUNK
+from .combat import MOVES, BLOCK, TWO_HANDED, STAMINA_MAX, DODGE_COST, KIND_CODE
 
 HEROES = {
     0: {"name": "samurai", "speed": 2.9, "dash": 15.0, "attack": 0.34, "reach": 2.6, "jump": 5.2},
@@ -34,11 +35,8 @@ class Game:
         self.y = self.height(self.x, self.z)
         self.vx = self.vz = 0.0
         self.yaw = 0.0
-        self.attack_t = -1.0
         self.attack_dir = 1.0
         self.queued = False
-        self.dash_t = -1.0
-        self.dash_cd = 0.0
         self.dash_dir = (0.0, 1.0)
         self.air = False          # airborne?
         self.vy = 0.0
@@ -54,6 +52,23 @@ class Game:
         self.hurt_t = 9.0
         self.down_t = -1.0
         self.tree_cols = {}
+        # combat
+        self.act = None           # current move: dict(kind, t, dur, move, hit, combo)
+        self.combo = 0
+        self.last_light_end = -9.0
+        self.time = 0.0
+        self.stamina = STAMINA_MAX
+        self.stam_idle = 0.0
+        self.blocking = False
+        self.block_t = 0.0
+        self.dodge_t = -1.0
+        self.dodge_dir = (0.0, 1.0)
+        self.stun_t = 0.0
+        self.others = []          # [(id, x, y, z)] other players (collision + hits)
+        # companion caster + crystals
+        self.energy = 100.0
+        self.crystals = {}        # (cx, cz) -> [(cid, x, y, z)]
+        self.taken = {}           # cid -> time taken (respawns after 90 s)
         self.walk = 0.0
         self.cues = []
         self.jobs = []          # pending chunk generators
@@ -125,6 +140,7 @@ class Game:
 
     def drop(self, cx, cz):
         self.colliders.pop((int(cx), int(cz)), None)
+        self.crystals.pop((int(cx), int(cz)), None)
         self.tree_cols.pop((int(cx), int(cz)), None)
         self.heights.pop((int(cx), int(cz)), None)
 
@@ -156,12 +172,19 @@ class Game:
                 cols.append(np.stack([rb[:, 0], rb[:, 2], rb[:, 3] * 0.85], 1))
         self.colliders[(cx, cz)] = np.concatenate(cols) if cols else np.zeros((0, 3), np.float32)
         self.heights[(cx, cz)] = c["height"]
+        cr = pr[(pr[:, 3] == 4)] if pr.shape[0] else pr
+        self.crystals[(cx, cz)] = [("%d_%d_%d" % (cx, cz, i), float(q[0]), float(q[1]), float(q[2])) for i, q in enumerate(cr)]
 
     # ------------------------------------------------------------------ step
-    def step(self, dt, mx, mz, events, held=0):
-        """held: bit 1 = sprint (Shift)."""
+    def step(self, dt, mx, mz, events, held=0, others=None):
+        """held: bit 1 = sprint (Shift), bit 2 = block.  others: flat [id, x, y, z, ...]."""
         dt = min(max(float(dt), 0.0), 0.1)
+        self.time += dt
         sprint = bool(int(held) & 1)
+        want_block = bool(int(held) & 2)
+        if others is not None:
+            o = list(others)
+            self.others = [(int(o[i]), float(o[i + 1]), float(o[i + 2]), float(o[i + 3])) for i in range(0, len(o) - 3, 4)]
         h = HEROES[self.hero]
         for e in str(events).split(","):
             if not e:
@@ -178,21 +201,32 @@ class Game:
                 self.dragon["parried"] = 0
                 self.dragon["fire"] = 2.0
                 self.cues.append("roar")
-            elif e == "attack" and self.down_t < 0:
-                if self.attack_t < 0:
-                    self._attack()
-                else:
-                    self.queued = True
+            elif e.split(":")[0] in ("attack", "light", "heavy", "special"):
+                parts = e.split(":")
+                kind = "light" if parts[0] == "attack" else parts[0]
+                aim = float(parts[1]) if len(parts) > 1 and parts[1] else None
+                if self.act is None:
+                    self._start_move(kind, aim)
+                elif kind == "light":
+                    self.queued = aim if aim is not None else True
+            elif e.startswith("dmg:"):
+                self._take_hit(e[4:].split(":"))
+            elif e == "stagger":
+                self._stagger(0.8)
+            elif e.startswith("taken:"):
+                self.taken[e[6:]] = self.time
             elif e == "jump" and not self.air and self.land_t > 0.12:
                 self.air = True
                 # Shift+jump: twice the height (v scales with sqrt of height)
                 self.vy = h["jump"] * (math.sqrt(SPRINT) if sprint else 1.0)
                 self.cues.append("jump2" if sprint else "jump")
-            elif e == "dash" and self.dash_cd <= 0 and self.attack_t < 0:
-                self.dash_t = 0.0
-                self.dash_cd = 0.6
+            elif e in ("dash", "dodge") and self.dodge_t < 0 and self.act is None and self.stun_t <= 0 \
+                    and self.down_t < 0 and self.stamina >= DODGE_COST:
+                # dodge roll: short burst with invulnerability frames
+                self.dodge_t = 0.0
+                self._spend(DODGE_COST)
                 m = math.hypot(mx, mz)
-                self.dash_dir = (mx / m, mz / m) if m > 0.2 else (math.sin(self.yaw), math.cos(self.yaw))
+                self.dodge_dir = (mx / m, mz / m) if m > 0.2 else (-math.sin(self.yaw), -math.cos(self.yaw))
                 self.cues.append("dash")
             elif e.startswith("tp:"):
                 a, b = e[3:].split(":")
@@ -204,9 +238,25 @@ class Game:
         if m > 1.0:
             mx, mz, m = mx / m, mz / m, 1.0
         wdur, wreach, wspeed = WEAPONS[self.hero][self.weapon]
-        speed = h["speed"] * wspeed * (SPRINT if sprint else 1.0)
-        if self.attack_t >= 0:
+        speed = h["speed"] * wspeed * (SPRINT if sprint and not self.blocking else 1.0)
+        if self.act is not None:
             speed *= 0.3
+        # block: hold to guard, drains stamina, slows you down
+        can_block = want_block and self.act is None and self.dodge_t < 0 and self.stun_t <= 0 and self.down_t < 0 \
+            and not self.air and self.stamina > 1.0
+        if can_block:
+            if not self.blocking:
+                self.block_t = 0.0
+                self.cues.append("guard")
+            self.blocking = True
+            self.block_t += dt
+            self._spend(6.0 * dt)
+            speed *= 0.4
+        else:
+            self.blocking = False
+        if self.stun_t > 0:
+            self.stun_t -= dt
+            speed *= 0.15
         ground = self.height(self.x, self.z)
         depth = max(0.0, -ground)
         if depth > 0.05 and not self.air:
@@ -215,15 +265,18 @@ class Game:
         if self.land_t < 0.22:                     # soft landing: knees absorb the fall
             speed *= 0.55 + 0.45 * self.land_t / 0.22
         tvx, tvz = mx * speed, mz * speed
-        self.dash_cd -= dt
-        if self.dash_t >= 0:
-            self.dash_t += dt
-            if self.dash_t > 0.22:
-                self.dash_t = -1.0
+        if self.dodge_t >= 0:
+            self.dodge_t += dt
+            if self.dodge_t > 0.45:
+                self.dodge_t = -1.0
             else:
-                tvx, tvz = self.dash_dir[0] * h["dash"], self.dash_dir[1] * h["dash"]
+                k = 1.0 - self.dodge_t / 0.45
+                tvx, tvz = self.dodge_dir[0] * (4.0 + 7.0 * k), self.dodge_dir[1] * (4.0 + 7.0 * k)
+        lunge = self._lunge()
+        if lunge:
+            tvx, tvz = math.sin(self.yaw) * lunge, math.cos(self.yaw) * lunge
         # smooth acceleration (less control in the air)
-        rate = 25.0 if self.dash_t >= 0 else (2.5 if self.air else 6.0)
+        rate = 25.0 if (self.dodge_t >= 0 or lunge) else (2.5 if self.air else 6.0)
         a = 1.0 - math.exp(-dt * rate)
         self.vx += (tvx - self.vx) * a
         self.vz += (tvz - self.vz) * a
@@ -265,7 +318,7 @@ class Game:
             else:
                 self.y = floor_y
         sp = math.hypot(self.vx, self.vz)
-        if sp > 0.3 and self.attack_t < 0:
+        if sp > 0.3 and self.act is None and not self.blocking:
             target = math.atan2(self.vx, self.vz)
             d = (target - self.yaw + math.pi) % (2 * math.pi) - math.pi
             self.yaw += d * min(1.0, dt * 8.0)
@@ -275,28 +328,27 @@ class Game:
             self.walk += dt * sp / step_len
             if sp > 0.8 and ground < -0.05 and int(self.walk * 2) != int(prev * 2):
                 self.cues.append("splash")
-        # attack timeline
-        if self.attack_t >= 0:
-            self.attack_t += dt
-            if self.attack_t > h["attack"] * wdur + 0.12:
-                self.attack_t = -1.0
-                if self.queued:
-                    self.queued = False
-                    self._attack()
-        self._update_dragon(dt, wreach, h["attack"] * wdur)
+        self._update_move(dt)
+        self._update_resources(dt)
+        adur = self.act["dur"] if self.act else 0.4
+        reach_now = self.act["move"][1] if self.act else wreach
+        self._update_dragon(dt, reach_now, adur)
         cues = ",".join(self.cues)
         self.cues = []
         d = self.dragon
         balls = []
         for b in self.balls:
             balls += [b["id"], float(b["p"][0]), float(b["p"][1]), float(b["p"][2])]
-        return [self.x, self.y, self.z, self.yaw, sp, self.attack_t, self.attack_dir,
-                1.0 if self.dash_t >= 0 else 0.0, max(0.0, -ground), float(self.hero),
-                self.walk, h["attack"] * wdur, wreach, float(self.weapon),
+        a = self.act
+        return [self.x, self.y, self.z, self.yaw, sp, a["t"] if a else -1.0, self.attack_dir,
+                1.0 if self.dodge_t >= 0 else 0.0, max(0.0, -ground), float(self.hero),
+                self.walk, a["dur"] if a else 0.4, a["move"][1] if a else wreach, float(self.weapon),
                 self.y - floor_y, 1.0 if self.air else 0.0, self.land_t, 1.0 if sprint else 0.0,
                 self.vy, h["speed"],
                 float(d["p"][0]), float(d["p"][1]), float(d["p"][2]), float(d["v"][0]), float(d["v"][1]), float(d["v"][2]),
-                float(d["mode"]), self.hp, self.hurt_t, 1.0 if self.down_t >= 0 else 0.0, float(d["parried"])], cues, balls
+                float(d["mode"]), self.hp, self.hurt_t, 1.0 if self.down_t >= 0 else 0.0, float(d["parried"]),
+                self.stamina, 1.0 if self.blocking else 0.0, self.dodge_t, float(KIND_CODE[a["kind"]]) if a else -1.0,
+                float(a["combo"]) if a else 0.0, self.energy, 1.0 if self.stun_t > 0 else 0.0], cues, balls
 
     # ---------------------------------------------------------------- dragon
     def _update_dragon(self, dt, reach, adur):
@@ -379,8 +431,8 @@ class Game:
                 self.hp = 100.0
                 d["mode"] = 0
                 self.cues.append("revive")
-        elif self.hurt_t > 4.0 and self.hp < 100:
-            self.hp = min(100.0, self.hp + 4.0 * dt)
+        elif self.hurt_t > 4.0 and self.hp < 100 and self.energy > 0:
+            self.hp = min(100.0, self.hp + 4.0 * dt)       # only while the caster lives
 
     def _breathe(self, hc):
         d = self.dragon
@@ -394,12 +446,194 @@ class Game:
         self.balls.append({"id": self.ball_id, "p": head, "v": v, "life": 6.0})
         self.cues.append("fire:%.2f:%.2f:%.2f" % tuple(head))
 
-    def _attack(self):
-        self.attack_t = 0.0
+    # ---------------------------------------------------------------- combat
+    @property
+    def attack_t(self):
+        return self.act["t"] if self.act else -1.0
+
+    def _spend(self, amount):
+        self.stamina = max(0.0, self.stamina - amount)
+        self.stam_idle = 0.0
+
+    def _start_move(self, kind, aim=None):
+        if self.down_t >= 0 or self.stun_t > 0 or self.dodge_t >= 0:
+            return
+        tab = MOVES[self.hero][self.weapon]
+        dur, reach, arc, dmg, cost, extra = tab[kind]
+        if self.stamina < cost * 0.5:
+            self.cues.append("tired")
+            return
+        combo = 0
+        if kind == "light" and self.time - self.last_light_end < 0.45:
+            combo = (self.combo + 1) % 3
+        self.combo = combo if kind == "light" else 0
+        if combo == 2:                         # third hit of the chain is a finisher
+            dur, dmg = dur * 1.2, dmg * 1.6
+        self._spend(cost)
+        if aim is not None:
+            self.yaw = aim
+        self.blocking = False
         self.attack_dir = -self.attack_dir
-        self.cues.append("slash")
+        self.act = {"kind": kind, "t": 0.0, "dur": dur, "move": (dur, reach, arc, dmg, cost, extra),
+                    "hit": set(), "rehit": 0.0, "combo": combo, "slam": False}
+        self.cues.append("%s:%d:%d" % (kind, combo, 1 if extra.get("spin") else 0))
+
+    def _lunge(self):
+        a = self.act
+        if a is None:
+            return 0.0
+        lunge = a["move"][5].get("lunge", 0.0)
+        return lunge if lunge and a["t"] < a["dur"] * 0.5 else 0.0
+
+    def _update_move(self, dt):
+        a = self.act
+        if a is None:
+            if self.queued and self.stun_t <= 0:
+                aim = None if self.queued is True else self.queued
+                self.queued = False
+                self._start_move("light", aim)
+            return
+        a["t"] += dt
+        dur, reach, arc, dmg, cost, extra = a["move"]
+        f = a["t"] / dur
+        lo, hi = (0.15, 0.9) if (extra.get("spin") or extra.get("multi")) else (0.35, 0.72)
+        if extra.get("multi"):
+            a["rehit"] += dt
+            if a["rehit"] >= extra["multi"]:
+                a["rehit"] = 0.0
+                a["hit"] = set()
+        if extra.get("aoe") and not a["slam"] and f >= 0.6:
+            a["slam"] = True
+            cx = self.x + math.sin(self.yaw) * 1.4
+            cz = self.z + math.cos(self.yaw) * 1.4
+            self.cues.append("slam:%.2f:%.2f" % (cx, cz))
+            for (oid, ox, oy, oz) in self.others:
+                d = math.hypot(ox - cx, oz - cz)
+                if d < extra["aoe"] and oid not in a["hit"]:
+                    a["hit"].add(oid)
+                    self._hit(oid, ox, oz, dmg * (1.0 - 0.4 * d / extra["aoe"]), extra.get("stun", 0.0), a["kind"])
+        elif lo <= f <= hi and not extra.get("aoe"):
+            fx, fz = math.sin(self.yaw), math.cos(self.yaw)
+            for (oid, ox, oy, oz) in self.others:
+                if oid in a["hit"] or abs(oy - self.y) > 2.2:
+                    continue
+                dx, dz = ox - self.x, oz - self.z
+                d = math.hypot(dx, dz)
+                if d > reach + 0.45 or d < 1e-3:
+                    continue
+                if arc < 360 and (dx * fx + dz * fz) / d < math.cos(math.radians(arc / 2)):
+                    continue
+                a["hit"].add(oid)
+                self._hit(oid, ox, oz, dmg, extra.get("stun", 0.0), a["kind"])
+        if a["t"] >= dur + 0.12:
+            if a["kind"] == "light":
+                self.last_light_end = self.time
+            self.act = None
+
+    def _hit(self, oid, ox, oz, dmg, stun, kind):
+        d = math.hypot(ox - self.x, oz - self.z) or 1.0
+        self.cues.append("hit:%d:%.1f:%.2f:%.2f:%.2f:%s:%.2f:%.2f" % (
+            oid, dmg, (ox - self.x) / d, (oz - self.z) / d, stun, kind, self.x, self.z))
+
+    def _stagger(self, t):
+        self.act = None
+        self.queued = False
+        self.blocking = False
+        self.stun_t = max(self.stun_t, t)
+        self.cues.append("stunned")
+
+    def _take_hit(self, parts):
+        """Another player's blow reached us: dodge / block / perfect parry / damage."""
+        try:
+            dmg, kx, kz, stun, attacker, ax, az = float(parts[0]), float(parts[1]), float(parts[2]), \
+                float(parts[3]), parts[4], float(parts[5]), float(parts[6])
+        except (IndexError, ValueError):
+            return
+        if self.down_t >= 0:
+            return
+        if 0.05 <= self.dodge_t <= 0.4:
+            self.cues.append("evade:" + attacker)
+            return
+        if self.blocking:
+            tx, tz = ax - self.x, az - self.z
+            tl = math.hypot(tx, tz) or 1.0
+            facing = (tx * math.sin(self.yaw) + tz * math.cos(self.yaw)) / tl
+            if facing > 0.25:
+                red, window = BLOCK[self.hero]
+                if (self.hero, self.weapon) in TWO_HANDED:
+                    red = min(red, 0.7)
+                if self.block_t <= window:
+                    self.cues.append("perfect:" + attacker)
+                    return
+                self._spend(dmg * 0.6)
+                dmg *= (1.0 - red)
+                self.vx += kx * 2.0
+                self.vz += kz * 2.0
+                if self.stamina <= 0:
+                    self._stagger(0.6)          # guard broken
+                    self.cues.append("guardbreak")
+                self.cues.append("blocked:" + attacker)
+                if dmg < 0.5:
+                    return
+                self.hp -= dmg
+                self.hurt_t = 0.0
+                self._check_down(attacker)
+                return
+        self.hp -= dmg
+        self.hurt_t = 0.0
+        self.vx += kx * 5.0
+        self.vz += kz * 5.0
+        self.act = None
+        if stun > 0:
+            self._stagger(stun)
+        self.cues.append("hurtp:%.0f:%s" % (dmg, attacker))
+        self._check_down(attacker)
+
+    def _check_down(self, attacker):
+        if self.hp <= 0 and self.down_t < 0:
+            self.hp = 0.0
+            self.down_t = 0.0
+            self.act = None
+            self.cues.append("down")
+            self.cues.append("killedby:" + attacker)
+
+    def _update_resources(self, dt):
+        # stamina regenerates after a short pause; slower without the caster
+        self.stam_idle += dt
+        if self.stam_idle > 0.6 and not self.blocking:
+            rate = 28.0 if self.energy > 0 else 14.0
+            self.stamina = min(STAMINA_MAX, self.stamina + rate * dt)
+        # the companion caster slowly fades; crystals keep it alive
+        before = self.energy
+        self.energy = max(0.0, self.energy - 0.5 * dt)
+        if before > 0 and self.energy <= 0:
+            self.cues.append("casterdied")
+        # crystals: walk over one to pick it up
+        cx, cz = int(math.floor(self.x / CHUNK)), int(math.floor(self.z / CHUNK))
+        for ox in (-1, 0, 1):
+            for oz in (-1, 0, 1):
+                for (cid, x, y, z) in self.crystals.get((cx + ox, cz + oz), ()):
+                    t = self.taken.get(cid)
+                    if t is not None and self.time - t < 90.0:
+                        continue
+                    if abs(x - self.x) < 1.3 and abs(z - self.z) < 1.3 and abs(y + 0.6 - self.y) < 2.5:
+                        self.taken[cid] = self.time
+                        revived = self.energy <= 0
+                        self.energy = min(100.0, self.energy + 35.0)
+                        self.cues.append("crystal:%s:%d" % (cid, 1 if revived else 0))
 
     def _collide(self, x, z):
+        # other players are solid too
+        for (_, ox, oy, oz) in self.others:
+            if abs(oy - self.y) > 1.6:
+                continue
+            dx, dz = x - ox, z - oz
+            d = math.hypot(dx, dz)
+            if d < 0.85:
+                if d < 1e-4:
+                    dx, dz, d = 1.0, 0.0, 1.0
+                x += dx / d * (0.85 - d)
+                z += dz / d * (0.85 - d)
         cx, cz = int(math.floor(x / CHUNK)), int(math.floor(z / CHUNK))
         for ox in (-1, 0, 1):
             for oz in (-1, 0, 1):

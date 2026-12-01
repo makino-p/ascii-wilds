@@ -69,6 +69,13 @@
   #hp i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #ff5a4a, #ffb04a); box-shadow: 0 0 8px rgba(255,120,60,.7); transition: width .25s; }
   #hp.low i { animation: hpPulse .6s infinite alternate; }
   @keyframes hpPulse { to { opacity: .35; } }
+  .bar { margin-top: 4px; width: 180px; height: 3px; background: rgba(255,255,255,.08); }
+  .bar i { display: block; height: 100%; width: 100%; transition: width .2s; }
+  #st i { background: #e8e07a; box-shadow: 0 0 6px rgba(232,224,122,.6); }
+  #en i { background: #6fe6ff; box-shadow: 0 0 8px rgba(111,230,255,.8); }
+  #en.low i { animation: hpPulse .5s infinite alternate; }
+  #feed { position: fixed; right: 12px; top: 64px; z-index: 6; font-size: 12px; color: #ffcf9a; text-align: right; pointer-events: none;
+    text-shadow: 0 0 6px #000; line-height: 1.7; }
   #hurt { position: fixed; inset: 0; pointer-events: none; z-index: 4; opacity: 0;
     background: radial-gradient(ellipse at center, rgba(255,40,20,0) 45%, rgba(255,40,20,.55) 100%); }
   #hurt.on { animation: hurtFlash .6s ease-out; }
@@ -107,12 +114,15 @@
     font: 700 15px "JetBrains Mono", monospace; }
   .btn.down { background: rgba(120, 220, 180, .3); }
   #bAtk { width: 84px; height: 84px; right: calc(22px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); font-size: 26px; }
+  #bHeavy { width: 60px; height: 60px; right: calc(34px + env(safe-area-inset-right)); bottom: calc(140px + env(safe-area-inset-bottom)); font-size: 22px; }
+  #bSpec { width: 60px; height: 60px; right: calc(112px + env(safe-area-inset-right)); bottom: calc(172px + env(safe-area-inset-bottom)); font-size: 22px; color: #9ff; }
+  #bBlock { width: 64px; height: 64px; right: calc(190px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); font-size: 24px; }
   #bX { right: 242px; }
   #bJump { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(100px + env(safe-area-inset-bottom)); font-size: 22px; }
   #bDash { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
   .sm { width: 40px; height: 40px; font-size: 13px; top: calc(36px + env(safe-area-inset-top)); }
   #bT { right: 12px; } #bM { right: 58px; } #bE { right: 104px; } #bH { right: 150px; } #bV { right: 196px; }
-  #bW { width: 52px; height: 52px; right: calc(34px + env(safe-area-inset-right)); bottom: calc(140px + env(safe-area-inset-bottom)); font-size: 20px; }
+  #bW { right: 288px; }
   #stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%;
     border: 1px solid rgba(140, 220, 190, .35); display: none; }
   #stick i { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
@@ -151,12 +161,15 @@
 
 <div id="hud">
   <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span> · <span id="net"></span>
-    <div id="hp"><i id="hpbar"></i></div></div>
+    <div id="hp"><i id="hpbar"></i></div>
+    <div id="st" class="bar"><i id="stbar"></i></div>
+    <div id="en" class="bar" title="кастер"><i id="enbar"></i></div></div>
   <div id="fps"></div>
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
 Shift — бег (×2)             Пробел — прыжок, Shift+Пробел — прыжок ×2
-Правая кнопка / J — удар     K — рывок     V — вид камеры   колесо — зум
-X — дракон атакует / улетает (отбейте 10 сгустков света — и он отступит)
+ПКМ / J — быстрый удар (3 подряд — комбо)   ЛКМ / U — тяжёлый удар
+E — особый приём оружия   Q / C / колёсико (держать) — блок   K — перекат
+V — вид камеры   колесо — зум   X — дракон (атакует только вызвавшего)
 1–4 или R — оружие          Z — доспехи рыцаря
 T — день (солнце) / ночь (луна)   N — звук   M — карта
 G — качество   F — экран    Esc — курсор, ещё раз — меню</div>
@@ -166,13 +179,17 @@ G — качество   F — экран    Esc — курсор, ещё раз
 <div id="toast"></div>
 <div id="hurt"></div>
 <div id="tags"></div>
+<div id="feed"></div>
 <div id="players"></div>
 <div id="parry"></div>
 
 <div id="touch">
   <div id="stick"><i></i></div>
   <div class="btn" id="bAtk">⚔</div>
-  <div class="btn" id="bDash">»</div>
+  <div class="btn" id="bHeavy">✸</div>
+  <div class="btn" id="bSpec">✦</div>
+  <div class="btn" id="bBlock">🛡</div>
+  <div class="btn" id="bDash">↺</div>
   <div class="btn" id="bJump">⤒</div>
   <div class="btn sm" id="bX">🐉</div>
   <div class="btn sm" id="bT">☾</div>
@@ -180,7 +197,7 @@ G — качество   F — экран    Esc — курсор, ещё раз
   <div class="btn sm" id="bE">≡</div>
   <div class="btn sm" id="bH">?</div>
   <div class="btn sm" id="bV">◎</div>
-  <div class="btn" id="bW">⚒</div>
+  <div class="btn sm" id="bW">⚒</div>
 </div>
 
 <div id="loader">
@@ -193,7 +210,7 @@ G — качество   F — экран    Esc — курсор, ещё раз
   <div id="bar"><i></i></div>
   <div id="err"></div>
 </div>
-<script src="js/vendor/photon-realtime.js?v=240"></script>
-<script type="module" src="js/main.js?v=240"></script>
+<script src="js/vendor/photon-realtime.js?v=250"></script>
+<script type="module" src="js/main.js?v=250"></script>
 </body>
 </html>

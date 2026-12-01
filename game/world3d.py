@@ -200,9 +200,9 @@ class World:
 
     # ----------------------------------------------------------------- props
     def _props(self, x0, z0):
-        """Stone lanterns (0), fallen logs (1), glowing mushroom clusters (2), bushes (3)."""
+        """Stone lanterns (0), fallen logs (1), glowing mushroom clusters (2), bushes (3), crystals (4)."""
         out = []
-        for G, salt, kind in ((21.0, 80, 0), (12.0, 81, 1), (6.0, 82, 2), (4.5, 83, 3)):
+        for G, salt, kind in ((21.0, 80, 0), (12.0, 81, 1), (6.0, 82, 2), (4.5, 83, 3), (17.0, 84, 4)):
             cx, cz, hp, hs, hv = self._lattice(x0, z0, G, salt)
             if cx.size == 0:
                 continue
@@ -215,6 +215,8 @@ class World:
                 ok = dry & (f > 0.5) & (hp < 0.35)
             elif kind == 2:
                 ok = dry & (f > 0.52) & (hp < 0.45)
+            elif kind == 4:                 # glowing crystals that feed the companion caster
+                ok = (h > 0.5) & (h < 20.0) & (rr > 1.6) & (hp < 0.5)
             else:
                 ok = dry & (hp < 0.10 + 0.5 * smoothstep(0.42, 0.56, f) * (1 - smoothstep(0.6, 0.7, f)))
             if ok.any():
