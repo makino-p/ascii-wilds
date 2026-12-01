@@ -3,7 +3,7 @@
 'use strict';
 
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
-const FILES = ['__init__.py', 'noise.py', 'world3d.py', 'logic.py'];
+const FILES = ['__init__.py', 'noise.py', 'world3d.py', 'combat.py', 'logic.py'];
 let py = null, game = null, stepFn = null, workFn = null;
 
 importScripts(PYODIDE + 'pyodide.js');

@@ -14,7 +14,7 @@ import { Net } from './net.js?v=250';
 import { Caster } from './caster.js?v=250';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=250';
 
-const VERSION = '2.5.0';
+const VERSION = '2.5.1';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
