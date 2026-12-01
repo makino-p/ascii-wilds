@@ -56,6 +56,7 @@ export class Campfire {
     this.sparks = Array.from({ length: SPARKS }, () => this._spark(Math.random()));
     this.points = new THREE.Points(pg, null);
     this.points.frustumCulled = false;
+    this.points.layers.set(1);      // full-resolution FX layer
     g.add(this.points);
     this.light = light ? new THREE.PointLight(new THREE.Color().setHSL(hue, 1, 0.6), 0, 10, 1.5) : null;
     if (this.light) { this.light.position.y = 0.8; g.add(this.light); }

@@ -13,6 +13,7 @@ export class Sound {
   constructor() {
     this.ctx = null; this.buf = {}; this.loops = {}; this.muted = false; this.ready = false;
     this.lastVariant = {};
+    this.vol = [0.9, 0.85, 1];
   }
 
   // must be called from a user gesture (click / key)
@@ -22,7 +23,7 @@ export class Sound {
     if (!AC) return;
     const ctx = this.ctx = new AC();
     this.master = ctx.createGain();
-    this.master.gain.value = this.muted ? 0 : 0.9;
+    this.master.gain.value = this.muted ? 0 : this.vol[0];
     // gentle master glue: high-pass rumble, soft compressor
     const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 35;
     const comp = ctx.createDynamicsCompressor();
@@ -35,11 +36,11 @@ export class Sound {
     const verbLp = ctx.createBiquadFilter(); verbLp.type = 'lowpass'; verbLp.frequency.value = 3800;
     this.verbIn.connect(this.verb); this.verb.connect(verbLp); verbLp.connect(this.master);
     // effects bus: same tone shaping for every one-shot
-    this.fx = ctx.createGain(); this.fx.gain.value = 0.85;
+    this.fx = ctx.createGain(); this.fx.gain.value = this.vol[1];
     const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 7000; shelf.gain.value = -3;
     this.fx.connect(shelf); shelf.connect(this.master); shelf.connect(this.verbIn);
     // ambience bus with a night-time low-pass
-    this.amb = ctx.createGain(); this.amb.gain.value = 1;
+    this.amb = ctx.createGain(); this.amb.gain.value = this.vol[2];
     this.ambLp = ctx.createBiquadFilter(); this.ambLp.type = 'lowpass'; this.ambLp.frequency.value = 12000;
     this.amb.connect(this.ambLp); this.ambLp.connect(this.master);
 
@@ -80,7 +81,17 @@ export class Sound {
 
   setMuted(m) {
     this.muted = m;
-    if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.9, this.ctx.currentTime, 0.05);
+    if (this.master) this.master.gain.setTargetAtTime(m ? 0 : this.vol[0], this.ctx.currentTime, 0.05);
+  }
+
+  // master / effects / ambience volumes from the settings panel
+  setVolumes(master, fx, amb) {
+    this.vol = [master, fx, amb];
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.setTargetAtTime(this.muted ? 0 : master, t, 0.05);
+    this.fx.gain.setTargetAtTime(fx, t, 0.05);
+    this.amb.gain.setTargetAtTime(amb, t, 0.05);
   }
 
   // continuous mix: day 0..1, water proximity 0..1, wading 0..1, wind strength 0..1

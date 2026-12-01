@@ -68,35 +68,35 @@ const cellMaterial = () => new THREE.ShaderMaterial({
 
 const glyphMaterial = () => new THREE.ShaderMaterial({
   uniforms: {
-    tDiffuse: { value: null }, tCells: { value: null }, tGlyph: { value: null },
+    tDiffuse: { value: null }, tCells: { value: null }, tGlyph: { value: null }, tStroke: { value: null },
     uRes: { value: new THREE.Vector2(1, 1) }, uCell: { value: new THREE.Vector2(6, 10) },
-    uGain: { value: 1.0 }, uEdge: { value: 1.0 },
+    uGain: { value: 1.0 }, uEdge: { value: 1.0 }, uContrast: { value: 1.0 }, uSat: { value: 1.35 }, uBg: { value: 0.12 },
   },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse, tCells, tGlyph;
+    uniform sampler2D tDiffuse, tCells, tGlyph, tStroke;
     uniform vec2 uRes, uCell;
-    uniform float uGain, uEdge;
+    uniform float uGain, uEdge, uContrast, uSat, uBg;
     varying vec2 vUv;
     const float NR = ${RAMP.length}.0;
     const float NE = ${EDGES.length}.0;
     const float NW = ${WATER.length}.0;
     const float NG = ${GLYPHS.length}.0;
     float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
-    void main(){
+    vec3 glyph(){
       vec4 raw = texture2D(tDiffuse, vUv);
-      if (raw.a < 0.25) { gl_FragColor = vec4(raw.rgb, 1.0); return; }
+      if (raw.a < 0.25) return raw.rgb;
       vec2 px = vUv * uRes;
       ivec2 cell = ivec2(floor(px / uCell));
       vec2 local = fract(px / uCell);
       vec4 c = texelFetch(tCells, cell, 0);
-      if (c.a < 0.25) { gl_FragColor = vec4(raw.rgb * 0.25, 1.0); return; }
-      vec3 col = max(mix(vec3(lum(c.rgb)), c.rgb, 1.35), 0.0);
+      if (c.a < 0.25) return raw.rgb * 0.25;
+      vec3 col = max(mix(vec3(lum(c.rgb)), c.rgb, uSat), 0.0);
       float L = lum(col) * uGain;
-      float l = clamp(pow(L, 0.6), 0.0, 1.0);
+      float l = clamp(pow(L, 0.6 * uContrast), 0.0, 1.0);
       vec3 fg = col / max(lum(col), 0.02) * (0.25 + 0.95 * l);
       fg = mix(fg, col * 1.6, 0.35);
-      vec3 bg = col * 0.12;
+      vec3 bg = col * uBg;
       float idx;
       if (c.a < 0.75) {                       // water keeps its own hue
         idx = NR + NE + floor(clamp(l * 1.15, 0.0, 0.999) * NW);
@@ -118,7 +118,13 @@ const glyphMaterial = () => new THREE.ShaderMaterial({
         }
       }
       float a = texture2D(tGlyph, vec2((idx + local.x) / NG, local.y)).a;
-      gl_FragColor = vec4(mix(bg, fg, a), 1.0);
+      return mix(bg, fg, a);
+    }
+    void main(){
+      // full-resolution strokes / FX: alpha 0 = a stroke covers this pixel, otherwise additive light
+      vec4 st = texture2D(tStroke, vUv);
+      if (st.a < 0.5) { gl_FragColor = vec4(st.rgb, 1.0); return; }
+      gl_FragColor = vec4(glyph() + st.rgb, 1.0);
     }`,
 });
 
@@ -148,6 +154,7 @@ export class AsciiPass extends Pass {
     this.cellQuad.render(renderer);
     this.glyphMat.uniforms.tDiffuse.value = src;
     this.glyphMat.uniforms.tCells.value = this.cells.texture;
+    this.glyphMat.uniforms.tStroke.value = this.strokes;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);
   }

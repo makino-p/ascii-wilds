@@ -2,19 +2,21 @@
 // World generation + hero logic run in Python (Pyodide) inside js/worker.js.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { Pass } from 'three/addons/postprocessing/Pass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { FinalPass } from './post.js?v=270';
+import { Profiler } from './profiler.js?v=270';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js?v=260';
-import { Sound } from './audio.js?v=260';
-import { Dragon } from './dragon.js?v=260';
-import { Clouds } from './clouds.js?v=260';
-import { Net } from './net.js?v=260';
-import { Campfire } from './campfire.js?v=260';
-import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=260';
+import { AsciiPass, makeAtlas } from './ascii.js?v=270';
+import { Sound } from './audio.js?v=270';
+import { Dragon } from './dragon.js?v=270';
+import { Clouds } from './clouds.js?v=270';
+import { Net } from './net.js?v=270';
+import { Campfire } from './campfire.js?v=270';
+import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=270';
 
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -25,14 +27,22 @@ const sound = new Sound();
 window.AW = { sound };
 // quality presets – 'low' drops trees and wind completely (for weak integrated GPUs)
 const QUALITY = [
-  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, bloomOn: true, fireflies: 110, clouds: 45, scale: 1.0 },
-  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, bloomOn: true, fireflies: 70, clouds: 32, scale: 0.85 },
-  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, bloomOn: true, fireflies: 35, clouds: 18, scale: 0.7 },
+  { name: 'высокое', cellIdx: 1, grass: 1.0, dpr: 1.5, msaa: 4, lights: 2, trees: true, wind: true, baseR: 4, bloom: 1.0, bloomOn: true, bloomMode: 'quality', fireflies: 110, clouds: 45, scale: 1.0 },
+  { name: 'среднее', cellIdx: 2, grass: 0.7, dpr: 1.0, msaa: 0, lights: 0, trees: true, wind: true, baseR: 3, bloom: 0.5, bloomOn: true, bloomMode: 'fast', fireflies: 70, clouds: 32, scale: 0.85 },
+  { name: 'низкое', cellIdx: 3, grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, bloomOn: true, bloomMode: 'fast', fireflies: 35, clouds: 18, scale: 0.7 },
 ];
+const CELLS = [[3, 6], [4, 7], [5, 9], [6, 10], [7, 12], [8, 14]];   // character cell sizes (px)
 // the preset plus the player's own tweaks from the settings panel (O)
 let cfg = {};
 function buildCfg() {
-  cfg = Object.assign({ autoRes: true, target: 55, fpsCap: 0 }, QUALITY[quality], store.get('aw3_over', {}));
+  cfg = Object.assign({
+    autoRes: true, target: 55, fpsCap: 0, strokeScale: 1, buildMs: 4, particles: 1, petals: true, bloomK: 1,
+    asciiGain: 1, asciiContrast: 1, asciiSat: 1.35, asciiBg: 0.12, edges: true,
+    fov: 42, sens: 1, invertY: false, shake: 1, volMaster: 0.9, volFx: 0.85, volAmb: 1,
+    showFps: true, showProf: false, nameTags: true,
+  }, QUALITY[quality], store.get('aw3_over', {}));
+  if (cfg.bloomOn === false) cfg.bloomMode = 'off';      // old saved setting
+  cfg.cell = CELLS[Math.max(0, Math.min(CELLS.length - 1, cfg.cellIdx | 0))];
   return cfg;
 }
 const $ = (id) => document.getElementById(id);
@@ -58,37 +68,79 @@ const fail = (e) => { console.error(e); $('err').textContent = 'Ошибка: ' 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setClearColor(0x000000, 0);
 $('stage').appendChild(renderer.domElement);
+renderer.info.autoReset = false;      // the composer renders many times per frame; reset once per frame
+const prof = new Profiler(renderer.getContext());
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x03060a, 0.018);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 900);
-camera.layers.enable(1);           // layer 1 = thin strokes and additive FX
 
 const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 0 });
 const composer = new EffectComposer(renderer, rt);
-// the 3D scene renders into its own target, which can be smaller than the screen
-// (render scale / dynamic resolution); the ASCII pass then draws full-size glyphs from it
+// split rendering: solid meshes (layer 0) become ASCII cells anyway, so they render into a
+// smaller target with a depth texture; thin strokes and glow FX (layer 1) need full resolution,
+// so they render into a second target that first receives the mesh depth (for occlusion).
+// The ASCII pass composites both. Stroke pixels are marked by alpha 0 in the stroke target.
 class ScenePass extends Pass {
   constructor() {
     super();
     this.needsSwap = false;
-    this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 0 });
+    this.depth = new THREE.DepthTexture(4, 4);
+    this.depth.type = THREE.UnsignedIntType;
+    this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 0, depthTexture: this.depth });
+    this.hi = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 0 });
+    this.copy = new FullScreenQuad(new THREE.ShaderMaterial({
+      uniforms: { tDepth: { value: this.depth } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: 'uniform sampler2D tDepth; varying vec2 vUv; void main(){ gl_FragDepth = texture2D(tDepth, vUv).r; gl_FragColor = vec4(0.0); }',
+      depthTest: true, depthWrite: true, depthFunc: THREE.AlwaysDepth, colorWrite: false,
+    }));
+    this.prof = null;
   }
   setSize() { /* sized by onResize */ }
-  render(r) { r.setRenderTarget(this.rt); r.clear(); r.render(scene, camera); }
+  render(r) {
+    const ac = r.autoClear;
+    r.autoClear = false;
+    camera.layers.set(0);
+    r.setRenderTarget(this.rt); r.setClearColor(0x000000, 0); r.clear();
+    prof.begin('meshes'); r.render(scene, camera); prof.end();
+    prof.begin('strokes');
+    r.setRenderTarget(this.hi); r.setClearColor(0x000000, 1); r.clear();
+    this.copy.render(r);
+    camera.layers.set(1);
+    scene.matrixWorldAutoUpdate = false;           // already updated by the first render
+    r.render(scene, camera);
+    scene.matrixWorldAutoUpdate = true;
+    prof.end();
+    camera.layers.enableAll();
+    r.setClearColor(0x000000, 0);
+    r.autoClear = ac;
+  }
 }
 const scenePass = new ScenePass();
 composer.addPass(scenePass);
 const asciiPass = new AsciiPass();
 asciiPass.source = scenePass.rt.texture;
+asciiPass.strokes = scenePass.hi.texture;
 composer.addPass(asciiPass);
+// bloom: 'quality' = UnrealBloomPass + OutputPass, 'fast' / 'off' = one FinalPass (kawase bloom + sRGB)
 const bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.5, 0.4, 0.7);
 composer.addPass(bloom);
-composer.addPass(new OutputPass());
+const outputPass = new OutputPass();
+composer.addPass(outputPass);
+const finalPass = new FinalPass();
+composer.addPass(finalPass);
+for (const [p, n] of [[asciiPass, 'ascii'], [bloom, 'bloom'], [outputPass, 'output'], [finalPass, 'bloom+out']]) {
+  const f = p.render.bind(p);
+  p.render = (...a) => { prof.begin(n); f(...a); prof.end(); };
+}
 
 function sizeScene() {
   const dpr = renderer.getPixelRatio();
   const k = Math.max(0.35, Math.min(1, (cfg.scale ?? 1) * dynScale));
   scenePass.rt.setSize(Math.max(2, Math.round(innerWidth * dpr * k)), Math.max(2, Math.round(innerHeight * dpr * k)));
+  // strokes keep their own resolution; auto-res only touches them once the meshes are at the floor
+  const ks = Math.max(0.5, Math.min(1, (cfg.strokeScale ?? 1) * Math.min(1, dynScale / 0.5 * 0.5 + 0.5)));
+  scenePass.hi.setSize(Math.max(2, Math.round(innerWidth * dpr * ks)), Math.max(2, Math.round(innerHeight * dpr * ks)));
 }
 function onResize() {
   const q = buildCfg();
@@ -99,12 +151,24 @@ function onResize() {
   composer.setPixelRatio(dpr);
   composer.setSize(W, H);
   camera.aspect = W / H;
+  camera.fov = q.fov;
   camera.updateProjectionMatrix();
+  const u = asciiPass.uniforms;
+  u.uContrast.value = q.asciiContrast; u.uSat.value = q.asciiSat; u.uBg.value = q.asciiBg; u.uEdge.value = q.edges ? 1 : 0;
+  sound.setVolumes(q.volMaster, q.volFx, q.volAmb);
+  $('fps').style.display = q.showFps || q.showProf ? '' : 'none';
+  prof.on = !!q.showProf;
+  $('prof').classList.toggle('on', prof.on);
   const cw = Math.max(3, Math.round(q.cell[0] * dpr)), ch = Math.max(5, Math.round(q.cell[1] * dpr));
   asciiPass.configure(Math.round(W * dpr), Math.round(H * dpr), cw, ch, makeAtlas(cw, ch));
-  bloom.setSize(Math.round(W * dpr * q.bloom), Math.round(H * dpr * q.bloom));
-  bloom.enabled = q.bloomOn !== false;
-  if (scenePass.rt.samples !== q.msaa) { scenePass.rt.samples = q.msaa; scenePass.rt.dispose(); }
+  const bm = q.bloomOn === false ? 'off' : q.bloomMode;
+  bloom.enabled = outputPass.enabled = bm === 'quality';
+  finalPass.enabled = !bloom.enabled;
+  finalPass.mode = bm;
+  finalPass.strength = 0.55 * (q.bloomK ?? 1);
+  bloom.strength = 0.5 * (q.bloomK ?? 1);
+  if (bloom.enabled) bloom.setSize(Math.round(W * dpr * q.bloom), Math.round(H * dpr * q.bloom));
+  if (scenePass.hi.samples !== q.msaa) { scenePass.hi.samples = q.msaa; scenePass.hi.dispose(); }
   sizeScene();
   applyQuality();
 }
@@ -125,7 +189,12 @@ function applyQuality() {
 }
 function setQuality(qi, auto = false) {
   quality = qi;
-  if (!auto) { store.set('aw3_quality', qi); store.set('aw3_over', {}); autoQuality = false; }
+  if (!auto) {
+    store.set('aw3_quality', qi); autoQuality = false;
+    const over = store.get('aw3_over', {});           // a preset resets graphics only, not sound / controls
+    for (const k of Object.keys(over)) if (GFX_KEYS.has(k)) delete over[k];
+    store.set('aw3_over', over);
+  }
   dynScale = 1;
   onResize();
   toast('Качество: ' + QUALITY[qi].name + (auto ? ' (авто)' : ''));
@@ -294,6 +363,7 @@ function fxBlend(m) {
   m.blendSrc = THREE.SrcAlphaFactor; m.blendDst = THREE.OneFactor;
   m.blendSrcAlpha = THREE.ZeroFactor; m.blendDstAlpha = THREE.ZeroFactor;
   m.transparent = true; m.depthWrite = false;
+  m.userData.fx = true;
   return m;
 }
 
@@ -325,6 +395,7 @@ const stars = (() => {
   const m = fxBlend(new THREE.PointsMaterial({ color: 0xcfe0ff, size: 1.6, sizeAttenuation: false, fog: false }));
   return new THREE.Points(g, m);
 })();
+stars.layers.set(1);
 scene.add(stars);
 
 function moonTexture() {
@@ -738,6 +809,7 @@ orbGeo.setAttribute('pcol', new THREE.BufferAttribute(orbCol, 3));
 orbGeo.setAttribute('psize', new THREE.BufferAttribute(orbSize, 1));
 const orbPoints = new THREE.Points(orbGeo, null);
 orbPoints.frustumCulled = false;
+orbPoints.layers.set(1);
 const orbLight = new THREE.PointLight(0xff9a40, 0, 12, 1.4);
 scene.add(orbLight);
 function updateOrbs(dt, t) {
@@ -818,6 +890,7 @@ function spawnSlash(h, dir, dur, reach = 2.5, opts = {}) {
   const o = new THREE.Mesh(opts.spin ? spinGeo : slashGeo, m);
   if (opts.spin) m.uniforms.uSpan.value = 2.0;
   const holder = new THREE.Group();
+  o.layers.set(1);
   holder.add(o);
   holder.position.copy(h.root.position).add(new THREE.Vector3(0, 1.05, 0));
   holder.rotation.y = h.root.rotation.y;
@@ -849,6 +922,7 @@ const pMat = fxBlend(new THREE.ShaderMaterial({
   fragmentShader: `varying vec3 vC; void main(){ float d = length(gl_PointCoord - 0.5); if (d > 0.45) discard; gl_FragColor = vec4(vC, 1.0 - smoothstep(0.25, 0.5, d)); }`,
 }));
 const points = new THREE.Points(pGeo, pMat);
+points.layers.set(1);
 points.frustumCulled = false;
 scene.add(points);
 orbPoints.material = pMat;
@@ -856,6 +930,7 @@ myFire.setPointMaterial(pMat);
 scene.add(orbPoints);
 const parts = [];
 function emit(x, y, z, vx, vy, vz, life, r, g, b, size, grav = 9.8, drag = 0.98) {
+  if (cfg.particles < 1 && Math.random() > cfg.particles) return;
   if (parts.length >= PMAX) parts.shift();
   parts.push({ x, y, z, vx, vy, vz, life, max: life, r, g, b, size, grav, drag });
 }
@@ -900,6 +975,7 @@ const ffMat = fxBlend(new THREE.ShaderMaterial({
   fragmentShader: `varying float vB; void main(){ float d = length(gl_PointCoord - 0.5); if (d > 0.45 || vB < 0.02) discard; gl_FragColor = vec4(vec3(1.0, 0.95, 0.5) * 2.2, vB * (1.0 - smoothstep(0.1, 0.5, d))); }`,
 }));
 const fireflies = new THREE.Points(ffGeo, ffMat);
+fireflies.layers.set(1);
 fireflies.frustumCulled = false;
 scene.add(fireflies);
 const ffState = Array.from({ length: FF }, () => ({ x: 0, z: 0, y: 1, a: Math.random() * 6.28, init: false }));
@@ -923,6 +999,7 @@ const ripples = [];
 function spawnRipple(x, z) {
   const m = fxBlend(new THREE.ShaderMaterial({ uniforms: { uK: { value: 1 } }, vertexShader: `void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`, fragmentShader: `uniform float uK; void main(){ gl_FragColor = vec4(vec3(0.7, 0.85, 1.0) * 1.4, uK); }` }));
   const o = new THREE.LineSegments(rippleGeo, m);
+  o.layers.set(1);
   o.position.set(x, Math.max(heightAt(x, z) ?? 0, 0) + 0.04, z);
   scene.add(o);
   ripples.push({ o, m, t: 0 });
@@ -1308,7 +1385,7 @@ function updateRemotes(dt, now) {
     // name tag above the head
     tmpProj.set(r.pos.x, r.pos.y + 2.35, r.pos.z).project(camera);
     const vis = tmpProj.z < 1 && Math.abs(tmpProj.x) < 1.1 && Math.abs(tmpProj.y) < 1.1 && r.pos.distanceTo(camera.position) < 70;
-    r.tag.style.display = vis ? 'block' : 'none';
+    r.tag.style.display = vis && cfg.nameTags ? 'block' : 'none';
     if (vis) r.tag.style.transform = `translate(${(tmpProj.x * 0.5 + 0.5) * W}px, ${(-tmpProj.y * 0.5 + 0.5) * H}px) translate(-50%, -100%)`;
   }
 }
@@ -1382,8 +1459,8 @@ document.addEventListener('pointerlockchange', () => {
 $('pause').addEventListener('click', () => { if (gameMode === 'play') { lockPointer(); sound.start(); } });
 document.addEventListener('mousemove', (e) => {
   if (!locked() || gameMode !== 'play') return;
-  cam.yaw -= e.movementX * 0.0028;
-  cam.pitchT = Math.max(-0.75, Math.min(1.4, cam.pitchT + e.movementY * 0.0022));
+  cam.yaw -= e.movementX * 0.0028 * cfg.sens;
+  cam.pitchT = Math.max(-0.75, Math.min(1.4, cam.pitchT + e.movementY * 0.0022 * cfg.sens * (cfg.invertY ? -1 : 1)));
   cam.lastDrag = performance.now();
 });
 canvas.addEventListener('mousedown', (e) => {
@@ -1418,8 +1495,8 @@ addEventListener('pointermove', (e) => {
   if (drag && e.pointerId === drag.id) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
-    cam.yaw -= dx * 0.006;
-    cam.pitchT = Math.max(-0.75, Math.min(1.4, cam.pitchT + dy * 0.004));
+    cam.yaw -= dx * 0.006 * cfg.sens;
+    cam.pitchT = Math.max(-0.75, Math.min(1.4, cam.pitchT + dy * 0.004 * cfg.sens * (cfg.invertY ? -1 : 1)));
     cam.lastDrag = performance.now();
   }
 });
@@ -1534,6 +1611,8 @@ function startMenu() {
   $('loader').style.display = 'none';
   $('menu').classList.add('on');
   selectHero(choice);
+  // compile every shader now (heroes, dragon, FX…) instead of hitching on first use in play
+  try { renderer.compile(scene, camera); } catch (e) { /* not critical */ }
 }
 function openMenu() { if (locked()) document.exitPointerLock(); $('pause').classList.remove('on'); gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
 function startGame() {
@@ -1560,6 +1639,7 @@ let last = performance.now(), fpsN = 0, fpsT = 0, chunkT = 0;
 const tmpV = new THREE.Vector3();
 function frame(nowMs) {
   requestAnimationFrame(frame);
+  const frameT0 = performance.now();
   // optional frame cap (saves battery / keeps a laptop cool and steady)
   if (cfg.fpsCap && nowMs - last < 1000 / cfg.fpsCap - 1.5) return;
   const now = nowMs / 1000;
@@ -1583,7 +1663,7 @@ function frame(nowMs) {
   }
   chunkT += dt;
   if (chunkT > 0.4) { chunkT = 0; updateChunks(state.x, state.z); }
-  buildSome(cfg.buildMs ?? 4);
+  { const tb = performance.now(); buildSome(cfg.buildMs ?? 4); prof.time('build', performance.now() - tb); }
   if (gameMode === 'loading') { composer.render(); return; }
 
   // ---- extrapolated hero position
@@ -1649,7 +1729,7 @@ function frame(nowMs) {
     const kc = 1 - Math.exp(-dt * 4);
     cam.pitch += (cam.pitchT - cam.pitch) * kc; cam.dist += (cam.distT - cam.dist) * kc;
     placeCamera(cam.dist, cam.pitch);
-    if (shake > 0) { shake = Math.max(0, shake - dt); camera.position.x += (Math.random() - 0.5) * shake * 0.6; camera.position.y += (Math.random() - 0.5) * shake * 0.6; }
+    if (shake > 0) { shake = Math.max(0, shake - dt); camera.position.x += (Math.random() - 0.5) * shake * 0.6 * cfg.shake; camera.position.y += (Math.random() - 0.5) * shake * 0.6 * cfg.shake; }
   }
   waterMat.uniforms.uCam.value.copy(camera.position);
   water.position.set(Math.round(camera.position.x / 50) * 50, 0, Math.round(camera.position.z / 50) * 50);
@@ -1677,7 +1757,7 @@ function frame(nowMs) {
   heroLight.intensity = 7.0 * (1 - day) + 1.0;
   stars.material.opacity = 1 - day;
   moon.material.color.setScalar(1 - day * 0.4);
-  asciiPass.uniforms.uGain.value = 1.0 - day * 0.15;
+  asciiPass.uniforms.uGain.value = (1.0 - day * 0.15) * cfg.asciiGain;
 
   // ---- FX
   for (let i = slashes.length - 1; i >= 0; i--) {
@@ -1704,7 +1784,7 @@ function frame(nowMs) {
   }
   decayTrample(dt);
   audioFrame(hx, hz, dt);
-  updateLanternLights(hh.x, hh.z, now);
+  if (cfg.lights > 0) updateLanternLights(hh.x, hh.z, now);
   rim.position.set(hh.x - (camera.position.x - hh.x), hh.y + 6, hh.z - (camera.position.z - hh.z));
   rim.target.position.copy(hh);
   rim.intensity = 0.9 * (1 - day * 0.7);
@@ -1731,13 +1811,24 @@ function frame(nowMs) {
   if (mapOpen) { mapTimer += dt; if (mapTimer > 1) { mapTimer = 0; worker.postMessage({ type: 'minimap', size: 120, scale: 6 }); } }
   $('coords').textContent = `${Math.round(hx)}, ${Math.round(hz)} · ${day > 0.5 ? 'день' : 'ночь'}`;
 
+  prof.time('js', performance.now() - frameT0);
+  renderer.info.reset();
+  const tr = performance.now();
   composer.render();
+  prof.time('render', performance.now() - tr);
+  prof.poll();
   fpsN++;
   if (nowMs - fpsT > 1000) {
     const fps = fpsN * 1000 / (nowMs - fpsT);
     autoResolution(fps);
     $('fps').textContent = Math.round(fps) + ' fps' + (cfg.scale * dynScale < 0.999 ? ` · 3D ${Math.round(cfg.scale * dynScale * 100)}%` : '');
     if ($('settings').classList.contains('on')) $('sFps').textContent = Math.round(fps) + ' fps';
+    if (prof.on) {
+      const i = renderer.info.render;
+      $('prof').textContent = `кадр     ${(1000 / fps).toFixed(1).padStart(6)} мс\n${prof.report()}\n` +
+        `вызовов ${i.calls}  треуг. ${(i.triangles / 1000).toFixed(0)}k  линий ${(i.lines / 1000).toFixed(0)}k  точек ${i.points}\n` +
+        `участков ${chunks.size}  в очереди ${buildQueue.length}  3D ${scenePass.rt.width}×${scenePass.rt.height}  штрихи ${scenePass.hi.width}×${scenePass.hi.height}`;
+    }
     fpsN = 0; fpsT = nowMs;
   }
 }
@@ -1745,7 +1836,7 @@ function frame(nowMs) {
 // sakura petals drifting down from nearby blossoming trees
 let petalT = 0;
 function updatePetals(hx, hz, dt) {
-  if (!cfg.trees) return;
+  if (!cfg.trees || !cfg.petals) return;
   petalT += dt;
   if (petalT < 0.05) return;
   petalT = 0;
@@ -1818,24 +1909,76 @@ function autoResolution(fps) {
 }
 
 // =================================================================== settings panel (O)
+// [key, label, type, min, max, step, fmt | options, hint, tab]
+const STABS = [['perf', 'Скорость'], ['gfx', 'Графика'], ['ascii', 'ASCII'], ['ctrl', 'Камера'], ['sound', 'Звук'], ['ui', 'Интерфейс']];
+const pct = (v) => Math.round(v * 100) + '%';
 const SETTINGS = [
-  ['scale', 'Разрешение 3D-сцены', 'range', 0.4, 1, 0.05, (v) => Math.round(v * 100) + '%', 'Главный способ поднять FPS: сцена рисуется меньше, а символы остаются чёткими.'],
-  ['autoRes', 'Авто-разрешение', 'check', 0, 0, 0, null, 'Само снижает разрешение 3D, когда FPS ниже цели, и возвращает, когда есть запас.'],
-  ['target', 'Цель FPS для авто-разрешения', 'range', 30, 120, 5, (v) => v, ''],
-  ['grass', 'Густота травы', 'range', 0.2, 1, 0.05, (v) => Math.round(v * 100) + '%', 'Трава — самая тяжёлая часть сцены.'],
-  ['baseR', 'Дальность прорисовки', 'range', 2, 4, 1, (v) => (v * 32) + ' м', ''],
-  ['wind', 'Ветер в траве', 'check', 0, 0, 0, null, ''],
-  ['trees', 'Деревья', 'check', 0, 0, 0, null, ''],
-  ['clouds', 'Облака', 'range', 0, 45, 1, (v) => v, ''],
-  ['lights', 'Фонари со светом', 'range', 0, 4, 1, (v) => v, 'Каждый точечный свет удорожает всю сцену.'],
-  ['bloomOn', 'Свечение (bloom)', 'check', 0, 0, 0, null, ''],
-  ['msaa', 'Сглаживание (MSAA)', 'select', 0, 0, 0, [[0, 'выкл'], [2, '2×'], [4, '4×']], ''],
-  ['fpsCap', 'Ограничение FPS', 'select', 0, 0, 0, [[0, 'нет'], [30, '30'], [60, '60'], [90, '90']], 'Ровные 30/60 вместо скачков, меньше нагрев ноутбука.'],
+  ['scale', 'Разрешение объектов', 'range', 0.35, 1, 0.05, pct, 'Горы, камни и герои всё равно превращаются в символы, поэтому их можно рисовать мельче почти без потери качества. Главный рычаг FPS.', 'perf'],
+  ['strokeScale', 'Разрешение травы и эффектов', 'range', 0.5, 1, 0.05, pct, 'Тонкие штрихи травы, листвы, искр и звёзд рисуются отдельно. 100% — самые чёткие.', 'perf'],
+  ['autoRes', 'Авто-разрешение', 'check', 0, 0, 0, null, 'Само снижает разрешение объектов, когда FPS ниже цели, и возвращает, когда есть запас.', 'perf'],
+  ['target', 'Цель FPS для авто-разрешения', 'range', 30, 120, 5, (v) => v, '', 'perf'],
+  ['fpsCap', 'Ограничение FPS', 'select', 0, 0, 0, [[0, 'нет'], [30, '30'], [45, '45'], [60, '60'], [90, '90'], [120, '120']], 'Ровная частота кадров, меньше нагрев ноутбука.', 'perf'],
+  ['msaa', 'Сглаживание штрихов (MSAA)', 'select', 0, 0, 0, [[0, 'выкл'], [2, '2×'], [4, '4×']], '', 'perf'],
+  ['lights', 'Настоящий свет фонарей', 'range', 0, 4, 1, (v) => v || 'выкл', 'Без него под фонарями лежит дешёвое световое пятно. Каждый точечный свет удорожает всю сцену.', 'perf'],
+  ['buildMs', 'Время на постройку участков', 'range', 1, 12, 1, (v) => v + ' мс', 'Сколько миллисекунд кадра можно тратить на новые участки мира. Меньше — плавнее, но мир появляется медленнее.', 'perf'],
+  ['dpr', 'Плотность пикселей (Retina)', 'select', 0, 0, 0, [[1, '1×'], [1.25, '1.25×'], [1.5, '1.5×'], [2, '2×']], 'Выше — мельче и чётче символы на экранах высокой плотности.', 'perf'],
+
+  ['grass', 'Густота травы', 'range', 0.2, 1, 0.05, pct, 'Трава — самая тяжёлая часть сцены.', 'gfx'],
+  ['baseR', 'Дальность прорисовки', 'range', 2, 4, 1, (v) => (v * 32) + ' м', '', 'gfx'],
+  ['wind', 'Ветер в траве', 'check', 0, 0, 0, null, '', 'gfx'],
+  ['trees', 'Деревья', 'check', 0, 0, 0, null, '', 'gfx'],
+  ['petals', 'Лепестки сакуры', 'check', 0, 0, 0, null, '', 'gfx'],
+  ['clouds', 'Облака', 'range', 0, 45, 1, (v) => v, '', 'gfx'],
+  ['fireflies', 'Светлячки', 'range', 0, 110, 5, (v) => v, '', 'gfx'],
+  ['particles', 'Искры и частицы', 'range', 0.2, 1, 0.1, pct, '', 'gfx'],
+  ['bloomMode', 'Свечение (bloom)', 'select', 0, 0, 0, [['off', 'выкл'], ['fast', 'быстрое'], ['quality', 'качественное']], '«Быстрое» почти не отличается на вид и в несколько раз дешевле.', 'gfx'],
+  ['bloomK', 'Сила свечения', 'range', 0, 2, 0.1, pct, '', 'gfx'],
+
+  ['cellIdx', 'Размер символов', 'select', 0, 0, 0, [[0, 'крошечные'], [1, 'мелкие'], [2, 'средние'], [3, 'крупные'], [4, 'очень крупные'], [5, 'огромные']], 'Мельче — детальнее, крупнее — больше «ASCII» и чуть быстрее.', 'ascii'],
+  ['asciiGain', 'Яркость символов', 'range', 0.6, 1.6, 0.05, pct, '', 'ascii'],
+  ['asciiContrast', 'Контраст', 'range', 0.6, 1.6, 0.05, pct, '', 'ascii'],
+  ['asciiSat', 'Насыщенность цвета', 'range', 0.6, 2, 0.05, pct, '', 'ascii'],
+  ['asciiBg', 'Подложка клеток', 'range', 0, 0.35, 0.01, pct, 'Цветной фон под символом. 0 — чёрный фон, символы «висят» в темноте.', 'ascii'],
+  ['edges', 'Контурные символы | / - \\', 'check', 0, 0, 0, null, '', 'ascii'],
+
+  ['fov', 'Угол обзора', 'range', 30, 75, 1, (v) => v + '°', '', 'ctrl'],
+  ['sens', 'Чувствительность мыши / пальца', 'range', 0.3, 2.5, 0.05, pct, '', 'ctrl'],
+  ['invertY', 'Инвертировать вертикаль', 'check', 0, 0, 0, null, '', 'ctrl'],
+  ['shake', 'Тряска камеры', 'range', 0, 1.5, 0.1, pct, '', 'ctrl'],
+
+  ['volMaster', 'Общая громкость', 'range', 0, 1, 0.05, pct, '', 'sound'],
+  ['volFx', 'Удары и шаги', 'range', 0, 1.5, 0.05, pct, '', 'sound'],
+  ['volAmb', 'Природа (ветер, вода, сверчки)', 'range', 0, 1.5, 0.05, pct, '', 'sound'],
+
+  ['showFps', 'Показывать FPS', 'check', 0, 0, 0, null, '', 'ui'],
+  ['showProf', 'Профайлер (мс по частям кадра)', 'check', 0, 0, 0, null, 'Время GPU и CPU на каждую часть кадра, число вызовов отрисовки. Помогает понять, какая настройка мешает.', 'ui'],
+  ['nameTags', 'Имена над игроками', 'check', 0, 0, 0, null, '', 'ui'],
 ];
+const GFX_KEYS = new Set(SETTINGS.filter((r) => ['perf', 'gfx', 'ascii'].includes(r[8])).map((r) => r[0]).concat(['bloomOn']));
+let sTab = store.get('aw3_stab', 'perf');
+function setOption(key, val) {
+  const over = store.get('aw3_over', {});
+  over[key] = val;
+  delete over.bloomOn;
+  store.set('aw3_over', over);
+  if (GFX_KEYS.has(key)) autoQuality = false;
+  if (key === 'scale') dynScale = 1;
+  onResize();
+}
 function buildSettings() {
+  const tabs = $('sTabs');
+  tabs.innerHTML = '';
+  for (const [id, name] of STABS) {
+    const b = document.createElement('button');
+    b.textContent = name; b.className = id === sTab ? 'on' : '';
+    b.onclick = () => { sTab = id; store.set('aw3_stab', id); buildSettings(); };
+    tabs.appendChild(b);
+  }
+  $('sPresets').style.display = ['perf', 'gfx', 'ascii'].includes(sTab) ? '' : 'none';
   const box = $('sList');
   box.innerHTML = '';
-  for (const [key, label, type, min, max, step, fmt, hint] of SETTINGS) {
+  for (const [key, label, type, min, max, step, fmt, hint, tab] of SETTINGS) {
+    if (tab !== sTab) continue;
     const row = document.createElement('label');
     row.className = 'srow';
     const v = cfg[key];
@@ -1846,25 +1989,27 @@ function buildSettings() {
       input = document.createElement('input'); input.type = 'checkbox'; input.checked = !!v;
     } else {
       input = document.createElement('select');
-      for (const [val, txt] of fmt) { const o = document.createElement('option'); o.value = val; o.textContent = txt; if (+val === +v) o.selected = true; input.appendChild(o); }
+      for (const [val, txt] of fmt) { const o = document.createElement('option'); o.value = val; o.textContent = txt; if (String(val) === String(v)) o.selected = true; input.appendChild(o); }
     }
     const out = document.createElement('b');
     const show = () => { out.textContent = type === 'range' ? fmt(+input.value) : ''; };
     show();
     input.addEventListener('input', () => {
-      const over = store.get('aw3_over', {});
-      over[key] = type === 'check' ? input.checked : +input.value;
-      store.set('aw3_over', over);
-      autoQuality = false;
-      if (key === 'scale') dynScale = 1;
+      const val = type === 'check' ? input.checked : type === 'select' && typeof fmt[0][0] === 'string' ? input.value : +input.value;
       show();
-      onResize();
+      setOption(key, val);
     });
     const lab = document.createElement('span');
     lab.textContent = label;
     if (hint) { const sm = document.createElement('small'); sm.textContent = hint; lab.appendChild(sm); }
     row.append(lab, input, out);
     box.appendChild(row);
+  }
+  if (sTab === 'ui') {
+    const r = document.createElement('div'); r.className = 'srow';
+    const b = document.createElement('button'); b.className = 'link'; b.textContent = 'сбросить все настройки';
+    b.onclick = () => { store.set('aw3_over', {}); autoQuality = true; dynScale = 1; onResize(); buildSettings(); toast('Настройки сброшены'); };
+    r.appendChild(b); box.appendChild(r);
   }
 }
 function toggleSettings(open = !$('settings').classList.contains('on')) {

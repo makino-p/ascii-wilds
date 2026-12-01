@@ -20,6 +20,8 @@ function strokeMat(color) {
     fragmentShader: 'uniform vec3 uColor; void main(){ gl_FragColor = vec4(uColor, 0.0); }',
   });
 }
+// thin lines go to the full-resolution stroke layer
+function line(g, m) { const l = new THREE.LineSegments(g, m); l.layers.set(1); return l; }
 
 export class Dragon {
   // hue: null = the pale blue-white dragon; a number (0..1) gives a coloured clone
@@ -162,7 +164,7 @@ export class Dragon {
       }
     }
     const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wpts, 3));
-    this.whiskers = new THREE.LineSegments(wg, strokeMat(hue === null ? 0xcfe8ff : tint(0.8, 0.9)));
+    this.whiskers = line(wg, strokeMat(hue === null ? 0xcfe8ff : tint(0.8, 0.9)));
     head.add(this.whiskers);
     const mpts = [];
     for (let k = 0; k < 160; k++) {
@@ -173,7 +175,7 @@ export class Dragon {
       mpts.push(st.x, st.y, st.z, en.x, en.y, en.z);
     }
     const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.Float32BufferAttribute(mpts, 3));
-    head.add(new THREE.LineSegments(mg, strokeMat(hue === null ? 0xb9dcff : tint(0.75, 0.9))));
+    head.add(line(mg, strokeMat(hue === null ? 0xb9dcff : tint(0.75, 0.9))));
     head.scale.setScalar(1.35 * SCALE);
     this.root.add(head);
 

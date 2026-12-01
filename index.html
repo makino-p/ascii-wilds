@@ -99,6 +99,12 @@
   .srow span { flex: 1; } .srow small { display: block; color: #5d7c72; font-size: 10px; margin-top: 2px; }
   .srow input[type=range] { width: 150px; accent-color: #8fe0be; } .srow b { width: 52px; text-align: right; color: #8fe0be; }
   .srow select { background: #071012; color: #cfeee2; border: 1px solid var(--line); font-family: inherit; }
+  #sTabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+  #sTabs button { background: transparent; color: #7fa89a; border: 1px solid rgba(140,220,190,.15); font: 12px inherit; font-family: inherit; padding: 4px 9px; cursor: pointer; }
+  #sTabs button.on { color: #04100c; background: #8fe0be; border-color: #8fe0be; }
+  #prof { position: fixed; right: 12px; top: 30px; z-index: 8; display: none; margin: 0; padding: 8px 10px; font: 11px/1.45 "JetBrains Mono", ui-monospace, monospace; color: #9fe8c8; background: rgba(2,8,8,.72); border: 1px solid rgba(140,220,190,.18); white-space: pre; pointer-events: none; }
+  #prof.on { display: block; }
+  body.touch #prof { top: auto; bottom: 24px; left: 12px; right: auto; font-size: 9px; }
   .snote { margin-top: 8px; color: #5d7c72; font-size: 11px; }
   #bSet { right: 380px; }
   #tags { position: fixed; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
@@ -196,12 +202,14 @@ G — качество   O — настройки графики   F — экр�
 <div id="hurt"></div>
 <div id="settings">
   <div class="sbox">
-    <div class="shead"><b>НАСТРОЙКИ ГРАФИКИ</b><span id="sFps"></span><button id="sClose">✕</button></div>
-    <div class="spresets">Готовые наборы: <button data-preset="0">высокое</button><button data-preset="1">среднее</button><button data-preset="2">низкое</button></div>
+    <div class="shead"><b>НАСТРОЙКИ</b><span id="sFps"></span><button id="sClose">✕</button></div>
+    <div id="sTabs"></div>
+    <div class="spresets" id="sPresets">Готовые наборы: <button data-preset="0">высокое</button><button data-preset="1">среднее</button><button data-preset="2">низкое</button></div>
     <div id="sList"></div>
     <div class="snote">Изменения применяются сразу и сохраняются в браузере. O — открыть / закрыть.</div>
   </div>
 </div>
+<pre id="prof"></pre>
 <div id="tags"></div>
 <div id="feed"></div>
 <div id="players"></div>
@@ -237,6 +245,6 @@ G — качество   O — настройки графики   F — экр�
   <div id="err"></div>
 </div>
 <script src="js/vendor/photon-realtime.js?v=260"></script>
-<script type="module" src="js/main.js?v=260"></script>
+<script type="module" src="js/main.js?v=270"></script>
 </body>
 </html>
