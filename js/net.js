@@ -3,7 +3,7 @@
 // and short "action" events (slash, jump…); everyone renders the others.
 //
 // Photon is loaded as a classic script (js/vendor/photon-realtime.js -> window.Photon).
-import { PHOTON_APP_ID, PHOTON_REGION, APP_VERSION } from './net-config.js';
+import { PHOTON_APP_ID, PHOTON_REGION, APP_VERSION } from './net-config.js?v=240';
 
 const EV_STATE = 1, EV_ACTION = 2;
 

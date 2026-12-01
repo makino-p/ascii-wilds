@@ -6,14 +6,14 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js';
-import { Sound } from './audio.js';
-import { Dragon } from './dragon.js';
-import { Clouds } from './clouds.js';
-import { Net } from './net.js';
-import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
+import { AsciiPass, makeAtlas } from './ascii.js?v=240';
+import { Sound } from './audio.js?v=240';
+import { Dragon } from './dragon.js?v=240';
+import { Clouds } from './clouds.js?v=240';
+import { Net } from './net.js?v=240';
+import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=240';
 
-const VERSION = '2.3.1';
+const VERSION = '2.4.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -1242,7 +1242,20 @@ function setDay(d) { dayTarget = d; store.set('aw3_day', d); $('dNight').classLi
 $('nick').value = store.get('aw3_nick', '');
 $('room').value = store.get('aw3_room', 'общий');
 $('online').checked = store.get('aw3_online', true);
-if (!net.available) { $('online').checked = false; $('online').disabled = true; $('onlineNote').textContent = 'нужен Photon AppId (js/net-config.js)'; }
+function checkOnline() {
+  if (net.available) { $('online').disabled = false; $('onlineNote').textContent = 'все в одной комнате видят друг друга · Tab — список игроков'; return true; }
+  $('online').checked = false; $('online').disabled = true;
+  $('onlineNote').textContent = !net.appId ? 'нет Photon App ID (js/net-config.js) — обновите страницу: Ctrl+Shift+R'
+    : 'Photon не загрузился — отключите блокировщик рекламы для этой страницы и обновите её';
+  return false;
+}
+if (!checkOnline()) {
+  // the SDK may have been blocked or cut off: try loading it once more
+  const sc = document.createElement('script');
+  sc.src = 'js/vendor/photon-realtime.js?v=' + VERSION + '&retry=1';
+  sc.onload = () => { if (checkOnline()) $('online').checked = store.get('aw3_online', true); };
+  document.head.appendChild(sc);
+}
 $('dNight').onclick = () => setDay(0);
 setTimeout(() => setDay(dayTarget), 0);
 $('dDay').onclick = () => setDay(1);
