@@ -65,8 +65,10 @@ class Game:
         self.dodge_dir = (0.0, 1.0)
         self.stun_t = 0.0
         self.others = []          # [(id, x, y, z)] other players (collision + hits)
-        # companion caster + crystals
+        # the player's campfire (placed where they enter) + crystals that feed it
         self.energy = 100.0
+        self.fire = None          # (x, y, z)
+        self.sitting = False
         self.crystals = {}        # (cx, cz) -> [(cid, x, y, z)]
         self.taken = {}           # cid -> time taken (respawns after 90 s)
         self.walk = 0.0
@@ -213,9 +215,22 @@ class Game:
                 self._take_hit(e[4:].split(":"))
             elif e == "stagger":
                 self._stagger(0.8)
+            elif e == "sit":
+                if self.sitting:
+                    self.sitting = False
+                    self.cues.append("stand")
+                elif not self.air and self.act is None and self.dodge_t < 0 and self.down_t < 0:
+                    self.sitting = True
+                    self.vx = self.vz = 0.0
+                    self.cues.append("sit")
+            elif e == "placefire" or e.startswith("placefire:"):
+                # light the campfire a couple of metres in front of the hero
+                fx = self.x + math.sin(self.yaw) * 2.2
+                fz = self.z + math.cos(self.yaw) * 2.2
+                self.fire = (fx, self.height(fx, fz), fz)
             elif e.startswith("taken:"):
                 self.taken[e[6:]] = self.time
-            elif e == "jump" and not self.air and self.land_t > 0.12:
+            elif e == "jump" and not self.air and self.land_t > 0.12 and not self.sitting:
                 self.air = True
                 # Shift+jump: twice the height (v scales with sqrt of height)
                 self.vy = h["jump"] * (math.sqrt(SPRINT) if sprint else 1.0)
@@ -234,6 +249,13 @@ class Game:
 
         if self.down_t >= 0:
             mx = mz = 0.0
+        if self.sitting:
+            # any movement, attack, block or jump gets you back on your feet
+            if math.hypot(mx, mz) > 0.25 or self.act is not None or want_block or self.air:
+                self.sitting = False
+                self.cues.append("stand")
+            else:
+                mx = mz = 0.0
         m = math.hypot(mx, mz)
         if m > 1.0:
             mx, mz, m = mx / m, mz / m, 1.0
@@ -348,7 +370,9 @@ class Game:
                 float(d["p"][0]), float(d["p"][1]), float(d["p"][2]), float(d["v"][0]), float(d["v"][1]), float(d["v"][2]),
                 float(d["mode"]), self.hp, self.hurt_t, 1.0 if self.down_t >= 0 else 0.0, float(d["parried"]),
                 self.stamina, 1.0 if self.blocking else 0.0, self.dodge_t, float(KIND_CODE[a["kind"]]) if a else -1.0,
-                float(a["combo"]) if a else 0.0, self.energy, 1.0 if self.stun_t > 0 else 0.0], cues, balls
+                float(a["combo"]) if a else 0.0, self.energy, 1.0 if self.stun_t > 0 else 0.0,
+                1.0 if self.sitting else 0.0,
+                self.fire[0] if self.fire else 0.0, self.fire[1] if self.fire else -999.0, self.fire[2] if self.fire else 0.0], cues, balls
 
     # ---------------------------------------------------------------- dragon
     def _update_dragon(self, dt, reach, adur):
@@ -432,7 +456,9 @@ class Game:
                 d["mode"] = 0
                 self.cues.append("revive")
         elif self.hurt_t > 4.0 and self.hp < 100 and self.energy > 0:
-            self.hp = min(100.0, self.hp + 4.0 * dt)       # only while the caster lives
+            # only while the campfire burns; faster by the fire or sitting down
+            boost = (2.5 if self.near_fire() else 1.0) * (1.5 if self.sitting else 1.0)
+            self.hp = min(100.0, self.hp + 4.0 * boost * dt)
 
     def _breathe(self, hc):
         d = self.dragon
@@ -597,17 +623,20 @@ class Game:
             self.cues.append("down")
             self.cues.append("killedby:" + attacker)
 
+    def near_fire(self):
+        return self.fire is not None and self.energy > 0 and math.hypot(self.x - self.fire[0], self.z - self.fire[2]) < 6.0
+
     def _update_resources(self, dt):
         # stamina regenerates after a short pause; slower without the caster
         self.stam_idle += dt
         if self.stam_idle > 0.6 and not self.blocking:
-            rate = 28.0 if self.energy > 0 else 14.0
+            rate = (28.0 if self.energy > 0 else 14.0) * (1.5 if self.near_fire() or self.sitting else 1.0)
             self.stamina = min(STAMINA_MAX, self.stamina + rate * dt)
         # the companion caster slowly fades; crystals keep it alive
         before = self.energy
         self.energy = max(0.0, self.energy - 0.5 * dt)
         if before > 0 and self.energy <= 0:
-            self.cues.append("casterdied")
+            self.cues.append("firedied")
         # crystals: walk over one to pick it up
         cx, cz = int(math.floor(self.x / CHUNK)), int(math.floor(self.z / CHUNK))
         for ox in (-1, 0, 1):

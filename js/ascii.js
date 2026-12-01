@@ -142,10 +142,11 @@ export class AsciiPass extends Pass {
   }
 
   render(renderer, writeBuffer, readBuffer) {
-    this.cellMat.uniforms.tDiffuse.value = readBuffer.texture;
+    const src = this.source || readBuffer.texture;      // a separate (maybe smaller) scene target
+    this.cellMat.uniforms.tDiffuse.value = src;
     renderer.setRenderTarget(this.cells);
     this.cellQuad.render(renderer);
-    this.glyphMat.uniforms.tDiffuse.value = readBuffer.texture;
+    this.glyphMat.uniforms.tDiffuse.value = src;
     this.glyphMat.uniforms.tCells.value = this.cells.texture;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);

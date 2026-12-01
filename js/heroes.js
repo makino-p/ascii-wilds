@@ -626,6 +626,20 @@ export function animate(R, s, time) {
     R.rSh.rotation.z -= 0.4 * k;
     R.lKnee.rotation.x += 0.35 * k; R.rKnee.rotation.x += 0.25 * k;
   }
+  // sitting cross-legged on the ground (C)
+  if (s.sit && !s.down) {
+    const br = Math.sin(time * 1.6) * 0.02;
+    R.hips.position.y = 0.42 + br * 0.3;
+    R.hips.rotation.set(0, 0, 0);
+    R.torso.rotation.set(0.12 + br, 0, 0);
+    R.lHip.rotation.set(-1.4, 0, 0.75); R.rHip.rotation.set(-1.4, 0, -0.75);
+    R.lKnee.rotation.x = 2.3; R.rKnee.rotation.x = 2.3;
+    R.lKnee.rotation.z = -0.4; R.rKnee.rotation.z = 0.4;
+    R.lSh.rotation.set(-0.5, 0, 0.25); R.rSh.rotation.set(-0.5, 0, -0.25);
+    R.lEl.rotation.set(-0.9, 0, 0); R.rEl.rotation.set(-0.9, 0, 0);
+    R.rHand.rotation.set(0.4, 0, 0);
+    R.head.rotation.set(0.08 - br, 0, 0);
+  } else { R.lKnee.rotation.z = 0; R.rKnee.rotation.z = 0; }
   if (s.down) {
     R.lHip.rotation.x = -0.3; R.rHip.rotation.x = -0.6; R.lKnee.rotation.x = 0.6; R.rKnee.rotation.x = 0.9;
     R.lSh.rotation.set(-0.3, 0, 1.1); R.rSh.rotation.set(-0.2, 0, -1.0);

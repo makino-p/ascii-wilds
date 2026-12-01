@@ -2,19 +2,19 @@
 // World generation + hero logic run in Python (Pyodide) inside js/worker.js.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { Pass } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js?v=250';
-import { Sound } from './audio.js?v=250';
-import { Dragon } from './dragon.js?v=250';
-import { Clouds } from './clouds.js?v=250';
-import { Net } from './net.js?v=250';
-import { Caster } from './caster.js?v=250';
-import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=250';
+import { AsciiPass, makeAtlas } from './ascii.js?v=260';
+import { Sound } from './audio.js?v=260';
+import { Dragon } from './dragon.js?v=260';
+import { Clouds } from './clouds.js?v=260';
+import { Net } from './net.js?v=260';
+import { Campfire } from './campfire.js?v=260';
+import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=260';
 
-const VERSION = '2.5.1';
+const VERSION = '2.6.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -25,15 +25,21 @@ const sound = new Sound();
 window.AW = { sound };
 // quality presets – 'low' drops trees and wind completely (for weak integrated GPUs)
 const QUALITY = [
-  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, fireflies: 110, clouds: 45 },
-  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, fireflies: 70, clouds: 32 },
-  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, fireflies: 35, clouds: 18 },
+  { name: 'высокое', cell: [4, 7], grass: 1.0, dpr: 1.5, msaa: 4, lights: 4, trees: true, wind: true, baseR: 4, bloom: 1.0, bloomOn: true, fireflies: 110, clouds: 45, scale: 1.0 },
+  { name: 'среднее', cell: [5, 9], grass: 0.7, dpr: 1.0, msaa: 0, lights: 2, trees: true, wind: true, baseR: 3, bloom: 0.5, bloomOn: true, fireflies: 70, clouds: 32, scale: 0.85 },
+  { name: 'низкое', cell: [6, 10], grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, bloomOn: true, fireflies: 35, clouds: 18, scale: 0.7 },
 ];
+// the preset plus the player's own tweaks from the settings panel (O)
+let cfg = {};
+function buildCfg() {
+  cfg = Object.assign({ autoRes: true, target: 55, fpsCap: 0 }, QUALITY[quality], store.get('aw3_over', {}));
+  return cfg;
+}
 const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) {
   document.body.classList.add('touch');
-  $('help').textContent = 'левая половина — джойстик (до края — бег)\nправая — повернуть камеру\n⚔ удар  ✸ тяжёлый  ✦ приём  🛡 блок (держать)\n↺ перекат  ⤒ прыжок  ⚒ оружие  🐉 дракон\n◎ вид камеры   ☾ день/ночь   M карта   ≡ герой';
+  $('help').textContent = 'левая половина — джойстик (до края — бег)\nправая — повернуть камеру\n⚔ удар  ✸ тяжёлый  ✦ приём  🛡 блок (держать)\n↺ перекат  ⤒ прыжок  ⚒ оружие  🐉 дракон  ⤓ сесть\n◎ вид камеры   ☾ день/ночь   M карта   ≡ герой';
   document.querySelector('.keys').textContent = 'нажмите на карточку, затем «Начать»';
 }
 const store = {
@@ -42,6 +48,8 @@ const store = {
 };
 let quality = store.get('aw3_quality', isTouch ? 2 : 1);
 let autoQuality = store.get('aw3_quality', null) === null;   // adapt to the GPU until the player picks one
+let dynScale = 1;          // dynamic resolution factor (auto-res)
+buildCfg();
 
 const setStatus = (s, p) => { $('status').textContent = s; if (p != null) $('bar').firstElementChild.style.width = (p * 100) + '%'; };
 const fail = (e) => { console.error(e); $('err').textContent = 'Ошибка: ' + (e && e.message ? e.message : e); $('loader').style.display = 'flex'; };
@@ -54,17 +62,35 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x03060a, 0.018);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 900);
 
-const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 0 });
 const composer = new EffectComposer(renderer, rt);
-composer.addPass(new RenderPass(scene, camera));
+// the 3D scene renders into its own target, which can be smaller than the screen
+// (render scale / dynamic resolution); the ASCII pass then draws full-size glyphs from it
+class ScenePass extends Pass {
+  constructor() {
+    super();
+    this.needsSwap = false;
+    this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 0 });
+  }
+  setSize() { /* sized by onResize */ }
+  render(r) { r.setRenderTarget(this.rt); r.clear(); r.render(scene, camera); }
+}
+const scenePass = new ScenePass();
+composer.addPass(scenePass);
 const asciiPass = new AsciiPass();
+asciiPass.source = scenePass.rt.texture;
 composer.addPass(asciiPass);
 const bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.5, 0.4, 0.7);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
+function sizeScene() {
+  const dpr = renderer.getPixelRatio();
+  const k = Math.max(0.35, Math.min(1, (cfg.scale ?? 1) * dynScale));
+  scenePass.rt.setSize(Math.max(2, Math.round(innerWidth * dpr * k)), Math.max(2, Math.round(innerHeight * dpr * k)));
+}
 function onResize() {
-  const q = QUALITY[quality];
+  const q = buildCfg();
   const dpr = Math.min(window.devicePixelRatio || 1, q.dpr);
   const W = innerWidth, H = innerHeight;
   renderer.setPixelRatio(dpr);
@@ -76,12 +102,14 @@ function onResize() {
   const cw = Math.max(3, Math.round(q.cell[0] * dpr)), ch = Math.max(5, Math.round(q.cell[1] * dpr));
   asciiPass.configure(Math.round(W * dpr), Math.round(H * dpr), cw, ch, makeAtlas(cw, ch));
   bloom.setSize(Math.round(W * dpr * q.bloom), Math.round(H * dpr * q.bloom));
-  for (const t of [composer.renderTarget1, composer.renderTarget2]) if (t.samples !== q.msaa) { t.samples = q.msaa; t.dispose(); }
+  bloom.enabled = q.bloomOn !== false;
+  if (scenePass.rt.samples !== q.msaa) { scenePass.rt.samples = q.msaa; scenePass.rt.dispose(); }
+  sizeScene();
   applyQuality();
 }
 // trees, wind, lights and draw distance follow the quality preset
 function applyQuality() {
-  const q = QUALITY[quality];
+  const q = cfg;
   BASE_R = q.baseR;
   for (const e of chunks.values()) {
     if (e.grass) setGrassRange(e.grass);
@@ -96,7 +124,8 @@ function applyQuality() {
 }
 function setQuality(qi, auto = false) {
   quality = qi;
-  if (!auto) { store.set('aw3_quality', qi); autoQuality = false; }
+  if (!auto) { store.set('aw3_quality', qi); store.set('aw3_over', {}); autoQuality = false; }
+  dynScale = 1;
   onResize();
   toast('Качество: ' + QUALITY[qi].name + (auto ? ' (авто)' : ''));
 }
@@ -486,7 +515,7 @@ function buildBase(c) {
   for (let i = 0; i < nt; i++) if (T[i * 7 + 4] === 1) pine.push(i);
   if (c.branches.length) {
     const bm = new THREE.Mesh(branchGeometry(c.branches), barkMat);
-    bm.userData.tree = true; bm.visible = QUALITY[quality].trees;
+    bm.userData.tree = true; bm.visible = cfg.trees;
     g.add(bm);
   }
   // rocks
@@ -552,7 +581,7 @@ function buildBase(c) {
     lg.setAttribute('acol', new THREE.BufferAttribute(c.leafCol, 4, true));
     lg.computeBoundingSphere();
     const leaves = new THREE.LineSegments(lg, leafMat);
-    leaves.userData.tree = true; leaves.visible = QUALITY[quality].trees;
+    leaves.userData.tree = true; leaves.visible = cfg.trees;
     g.add(leaves);
   }
   scene.add(g);
@@ -574,7 +603,7 @@ function setGrassRange(ls, dist = ls.userData.dist ?? 0) {
   ls.userData.dist = dist;
   // blades are shuffled, so a prefix is an even thinning: full density nearby, sparse far away
   const lod = dist < 18 ? 1.0 : dist < 32 ? 0.55 : 0.3;
-  const n = Math.floor(ls.userData.count / 2 * QUALITY[quality].grass * lod) * 2;
+  const n = Math.floor(ls.userData.count / 2 * cfg.grass * lod) * 2;
   ls.geometry.setDrawRange(0, n);
 }
 
@@ -665,7 +694,10 @@ scene.add(blob);
 
 // =================================================================== dragon + light orbs
 const dragon = new Dragon(scene);
-const myCaster = new Caster(scene, 0.5);
+// my flame colour: picked once, kept between sessions, sent to the other players
+const myHue = store.get('aw3_hue', null) ?? (() => { const h = Math.random(); store.set('aw3_hue', h); return h; })();
+const myFire = new Campfire(scene, myHue, true);
+myFire.root.visible = false;
 const clouds = new Clouds(scene, 45);
 const orbs = new Map();     // id -> { p, target }
 const OMAX = 24, OB = 10;
@@ -699,7 +731,7 @@ function updateOrbs(dt, t) {
   }
   orbGeo.setDrawRange(0, n);
   for (const k of ['position', 'pcol', 'psize']) orbGeo.attributes[k].needsUpdate = true;
-  if (first && QUALITY[quality].lights > 0) { orbLight.position.copy(first); orbLight.intensity = 7 + Math.sin(t * 20) * 1.2; }
+  if (first && cfg.lights > 0) { orbLight.position.copy(first); orbLight.intensity = 7 + Math.sin(t * 20) * 1.2; }
   else orbLight.intensity = 0;
 }
 // prefix keeps my orbs ('l:') and each remote player's orbs ('r<id>:') apart
@@ -790,6 +822,7 @@ const points = new THREE.Points(pGeo, pMat);
 points.frustumCulled = false;
 scene.add(points);
 orbPoints.material = pMat;
+myFire.setPointMaterial(pMat);
 scene.add(orbPoints);
 const parts = [];
 function emit(x, y, z, vx, vy, vz, life, r, g, b, size, grav = 9.8, drag = 0.98) {
@@ -958,7 +991,7 @@ worker.onmessage = (ev) => {
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
     Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, parried: s[30],
-      stamina: s[31], block: s[32] > 0.5, dodgeT: s[33], actKind: s[34] | 0, combo: s[35] | 0, energy: s[36], stun: s[37] > 0.5, time: now });
+      stamina: s[31], block: s[32] > 0.5, dodgeT: s[33], actKind: s[34] | 0, combo: s[35] | 0, energy: s[36], stun: s[37] > 0.5, sit: s[38] > 0.5, fireX: s[39], fireY: s[40], fireZ: s[41], time: now });
     dragonState.p.set(s[20], s[21], s[22]); dragonState.v.set(s[23], s[24], s[25]); dragonState.mode = s[26];
     if (m.balls) syncOrbs(m.balls);
     for (const c of m.chunks) onChunk(c);
@@ -1016,8 +1049,10 @@ function handleCues(cues) {
       takeCrystal(p[1], true);
       net.sendAction(['taken', p[1]]);
       sound.play('orb', 0.6, 1.6);
-      if (p[2] === '1') toast('Кастер снова жив!');
-    } else if (p[0] === 'casterdied') { toast('Кастер угас — найдите кристалл!');
+      if (p[2] === '1') toast('Костёр снова горит!');
+    } else if (p[0] === 'firedied') { toast('Костёр погас — найдите кристалл!');
+    } else if (p[0] === 'sit') { sound.play(state.hero ? 'gear' : 'cloth', 0.4, 0.9);
+    } else if (p[0] === 'stand') { sound.play(state.hero ? 'gear' : 'cloth', 0.3, 1.1);
     } else if (c === 'roar') {
       // no voice: a deep rush of air as the dragon turns
       sound.play('swoosh', 0.8, 0.38); sound.play('orb', 0.3, 0.45, 0.15);
@@ -1088,7 +1123,7 @@ window.AW.net = net;
 const remotes = new Map();   // actorNr -> remote hero
 window.AW.remotes = remotes;
 const tmpProj = new THREE.Vector3();
-// every player gets their own colour for the caster and the dragon clone
+// fallback colour for a player whose packet has none yet (dragon clone / campfire)
 function hueFor(id) { return ((id * 0.618034) % 1 + 1) % 1; }
 // whole-body motion that the limb animation cannot express: dodge roll, spin attacks
 function applyRootMotion(rig, s, t) {
@@ -1104,14 +1139,14 @@ function makeRemote(kind, armor) {
   const tag = document.createElement('div');
   tag.className = 'tag';
   $('tags').appendChild(tag);
-  return { rig, kind, armor, weapon: -1, pos: null, target: new THREE.Vector3(), yaw: 0, tyaw: 0, s: {}, tag, nick: '', caster: null, dragon: null, dragonObj: null };
+  return { rig, kind, armor, weapon: -1, pos: null, target: new THREE.Vector3(), yaw: 0, tyaw: 0, s: {}, tag, nick: '', fire: null, hue: null, dragon: null, dragonObj: null };
 }
 function dropRemote(id) {
   const r = remotes.get(id);
   if (!r) return;
   scene.remove(r.rig.root);
   r.tag.remove();
-  if (r.caster) r.caster.dispose(scene);
+  if (r.fire) r.fire.dispose();
   if (r.dragonObj) r.dragonObj.dispose();
   syncOrbs([], 'r' + id + ':');
   remotes.delete(id);
@@ -1124,6 +1159,7 @@ function packState() {
     state.air ? 1 : 0, state.vy, state.landT, state.dash, state.hero, loadout.weapon[state.hero], loadout.armor,
     state.hp ?? 100, state.down ? 1 : 0, state.hurtT ?? 9, state.depth,
     state.block ? 1 : 0, state.dodgeT ?? -1, state.actKind ?? -1, state.energy ?? 100, state.stun ? 1 : 0, curSpin(), curThrust(),
+    state.sit ? 1 : 0, state.fireX ?? 0, state.fireY ?? -999, state.fireZ ?? 0, myHue,
     d.mode, d.p.x, d.p.y, d.p.z, d.v.x, d.v.y, d.v.z];
   // my hunting dragon's orbs (others see them, only I can be hit)
   let n = 0;
@@ -1142,14 +1178,20 @@ net.onState = (id, nick, a) => {
   if (r.nick !== nick) { r.nick = nick; r.tag.textContent = nick; updateNetHud(); }
   r.target.set(a[0], a[1], a[2]);
   if (!r.pos) r.pos = r.target.clone();
-  if (!r.caster) r.caster = new Caster(scene, hueFor(id));
   r.tyaw = a[3];
   r.s = { speed: a[4], walk: a[5], attackT: a[6], attackDir: a[7], attackDur: a[8], air: a[9] > 0.5, vy: a[10], landT: a[11],
     dash: a[12] > 0.5, hp: a[16], down: a[17] > 0.5, hurtT: a[18], depth: a[19],
-    block: a[20] > 0.5, dodgeT: a[21], actKind: a[22] | 0, energy: a[23], stun: a[24] > 0.5, spin: a[25] > 0.5, thrust: a[26] > 0.5 };
-  r.dragon = { mode: a[27], p: new THREE.Vector3(a[28], a[29], a[30]), v: new THREE.Vector3(a[31], a[32], a[33]) };
+    block: a[20] > 0.5, dodgeT: a[21], actKind: a[22] | 0, energy: a[23], stun: a[24] > 0.5, spin: a[25] > 0.5, thrust: a[26] > 0.5,
+    sit: a[27] > 0.5 };
+  // their campfire, in their own flame colour
+  if (r.hue === null || Math.abs(r.hue - a[31]) > 0.001) { r.hue = a[31]; if (r.fire) { r.fire.dispose(); r.fire = null; } }
+  if (a[29] > -900) {
+    if (!r.fire) { r.fire = new Campfire(scene, r.hue, false); r.fire.setPointMaterial(pMat); }
+    r.fire.place(a[28], a[29], a[30]);
+  }
+  r.dragon = { mode: a[32], p: new THREE.Vector3(a[33], a[34], a[35]), v: new THREE.Vector3(a[36], a[37], a[38]) };
   const ol = [];
-  for (let i = 34, k = 0; i + 2 < a.length; i += 3, k++) ol.push(k, a[i], a[i + 1], a[i + 2]);
+  for (let i = 39, k = 0; i + 2 < a.length; i += 3, k++) ol.push(k, a[i], a[i + 1], a[i + 2]);
   syncOrbs(ol, 'r' + id + ':');
   r.walk0 = a[5]; r.tWalk = performance.now();
 };
@@ -1224,10 +1266,10 @@ function updateRemotes(dt, now) {
     const s = { ...r.s, walk: (r.walk0 ?? 0) + (r.s.air ? 0 : (r.s.speed || 0) / 0.8 * since) };
     animate(r.rig, s, now);
     applyRootMotion(r.rig, s, now);
-    if (r.caster) r.caster.update(dt, now, r.pos.x, r.pos.y, r.pos.z, r.yaw, r.s.energy ?? 100);
+    if (r.fire) r.fire.update(dt, now, r.s.energy ?? 100);
     // their summoned dragon hunts only them – a clone in their colour
     if (r.dragon && r.dragon.mode > 0.5) {
-      if (!r.dragonObj) r.dragonObj = new Dragon(scene, hueFor(r.id ?? 0));
+      if (!r.dragonObj) r.dragonObj = new Dragon(scene, r.hue ?? hueFor(r.id ?? 0));
       r.dragonObj.setVisible(true);
       r.dragonObj.update(r.dragon.p, r.dragon.v, dt, now, heightAt);
     } else if (r.dragonObj) r.dragonObj.setVisible(false);
@@ -1276,6 +1318,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyJ') strike('light');
   if (e.code === 'KeyU') strike('heavy');
   if (e.code === 'KeyE') strike('special');
+  if (e.code === 'KeyC') pendingEvents.push('sit');
   if (e.code === 'KeyT') toggleDay();
   if (e.code === 'KeyX') pendingEvents.push('dragon');
   if (e.code === 'Tab') { e.preventDefault(); $('players').classList.toggle('on'); }
@@ -1287,6 +1330,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') toggleMap();
   if (e.code === 'KeyH') $('help').classList.toggle('hide');
   if (e.code === 'KeyG') setQuality((quality + 1) % QUALITY.length);
+  if (e.code === 'KeyO') toggleSettings();
   if (e.code === 'KeyF') { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); else document.exitFullscreen?.(); }
   if (e.code === 'Escape' && performance.now() - unlockedAt > 250) openMenu();   // first Esc only frees the cursor
   if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
@@ -1373,6 +1417,8 @@ touchBtn('bSpec', () => strike('special'));
 touchBtn('bDash', () => pendingEvents.push('dodge'));
 touchBtn('bJump', () => pendingEvents.push('jump'));
 touchBtn('bX', () => pendingEvents.push('dragon'));
+touchBtn('bSit', () => pendingEvents.push('sit'));
+touchBtn('bSet', () => toggleSettings());
 touchBtn('bT', () => toggleDay());
 touchBtn('bM', () => toggleMap());
 touchBtn('bE', () => openMenu());
@@ -1462,6 +1508,7 @@ function openMenu() { if (locked()) document.exitPointerLock(); $('pause').class
 function startGame() {
   gameMode = 'play';
   pendingEvents.push('hero:' + choice, 'weapon:' + loadout.weapon[choice]);
+  if (!(state.fireY > -900)) pendingEvents.push('placefire');
   state.hero = choice;
   $('menu').classList.remove('on');
   $('hud').classList.add('on');
@@ -1482,6 +1529,8 @@ let last = performance.now(), fpsN = 0, fpsT = 0, chunkT = 0;
 const tmpV = new THREE.Vector3();
 function frame(nowMs) {
   requestAnimationFrame(frame);
+  // optional frame cap (saves battery / keeps a laptop cool and steady)
+  if (cfg.fpsCap && nowMs - last < 1000 / cfg.fpsCap - 1.5) return;
   const now = nowMs / 1000;
   const dt = Math.min(0.1, (nowMs - last) / 1000);
   last = nowMs;
@@ -1492,7 +1541,7 @@ function frame(nowMs) {
     const [mx, mz] = gameMode === 'play' ? moveInput() : [0, 0];
     // Shift (or the stick pushed to the edge) = sprint, and a twice-as-high jump
     const sprint = gameMode === 'play' && (keys.has('ShiftLeft') || keys.has('ShiftRight') || (stick.id !== null && Math.hypot(stick.dx, stick.dy) > 0.92));
-    const block = gameMode === 'play' && (keys.has('KeyQ') || keys.has('KeyC') || mouseBlock || touchBlock);
+    const block = gameMode === 'play' && (keys.has('KeyQ') || mouseBlock || touchBlock);
     const others = [];
     for (const [id, r] of remotes) if (r.pos && !r.s.down) others.push(id, r.pos.x, r.pos.y, r.pos.z);
     worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(','),
@@ -1627,9 +1676,9 @@ function frame(nowMs) {
   rim.position.set(hh.x - (camera.position.x - hh.x), hh.y + 6, hh.z - (camera.position.z - hh.z));
   rim.target.position.copy(hh);
   rim.intensity = 0.9 * (1 - day * 0.7);
-  if (QUALITY[quality].trees || true) dragon.update(dragonState.p, dragonState.v, dt, now, heightAt);
+  if (cfg.trees || true) dragon.update(dragonState.p, dragonState.v, dt, now, heightAt);
   updateOrbs(dt, now);
-  { const wa = 0.4 + Math.sin(now * 0.05) * 0.6; clouds.update(dt, hh.x, hh.y, hh.z, Math.cos(wa) * 1.6, Math.sin(wa) * 1.6, day, QUALITY[quality].clouds); }
+  { const wa = 0.4 + Math.sin(now * 0.05) * 0.6; clouds.update(dt, hh.x, hh.y, hh.z, Math.cos(wa) * 1.6, Math.sin(wa) * 1.6, day, cfg.clouds); }
   const hunting = dragonState.mode > 0.5 && gameMode === 'play';
   $('parry').classList.toggle('on', hunting);
   if (hunting) $('parry').textContent = `отбито ${state.parried | 0} / 10`;
@@ -1637,8 +1686,7 @@ function frame(nowMs) {
   $('stbar').style.width = (state.stamina ?? 100) + '%';
   $('enbar').style.width = (state.energy ?? 100) + '%';
   $('en').classList.toggle('low', (state.energy ?? 100) < 25);
-  myCaster.root.visible = gameMode === 'play';
-  if (gameMode === 'play') myCaster.update(dt, now, hh.x, hh.y, hh.z, state.yaw, state.energy ?? 100);
+  if (state.fireY > -900) { myFire.place(state.fireX, state.fireY, state.fireZ); myFire.update(dt, now, state.energy ?? 100); }
   updateCrystals(now);
   $('hp').classList.toggle('low', (state.hp ?? 100) < 35);
   if (gameMode === 'play') net.sendState(dt, packState());
@@ -1653,13 +1701,19 @@ function frame(nowMs) {
 
   composer.render();
   fpsN++;
-  if (nowMs - fpsT > 1000) { $('fps').textContent = fpsN + ' fps'; fpsN = 0; fpsT = nowMs; }
+  if (nowMs - fpsT > 1000) {
+    const fps = fpsN * 1000 / (nowMs - fpsT);
+    autoResolution(fps);
+    $('fps').textContent = Math.round(fps) + ' fps' + (cfg.scale * dynScale < 0.999 ? ` · 3D ${Math.round(cfg.scale * dynScale * 100)}%` : '');
+    if ($('settings').classList.contains('on')) $('sFps').textContent = Math.round(fps) + ' fps';
+    fpsN = 0; fpsT = nowMs;
+  }
 }
 
 // sakura petals drifting down from nearby blossoming trees
 let petalT = 0;
 function updatePetals(hx, hz, dt) {
-  if (!QUALITY[quality].trees) return;
+  if (!cfg.trees) return;
   petalT += dt;
   if (petalT < 0.05) return;
   petalT = 0;
@@ -1720,6 +1774,74 @@ function audioFrame(hx, hz, dt) {
     }
   }
 }
+
+// dynamic resolution: lower the 3D render size when the frame rate drops below
+// the target, raise it back when there is headroom (the ASCII layer stays sharp)
+let resUp = 0;
+function autoResolution(fps) {
+  if (!cfg.autoRes || gameMode !== 'play') return;
+  const target = cfg.fpsCap ? Math.min(cfg.target, cfg.fpsCap - 2) : cfg.target;
+  if (fps < target * 0.9 && dynScale > 0.5) { dynScale = Math.max(0.5, dynScale - 0.1); resUp = 0; sizeScene(); }
+  else if (fps > target * 1.12 && dynScale < 1) { if (++resUp >= 3) { dynScale = Math.min(1, dynScale + 0.05); resUp = 0; sizeScene(); } }
+}
+
+// =================================================================== settings panel (O)
+const SETTINGS = [
+  ['scale', 'Разрешение 3D-сцены', 'range', 0.4, 1, 0.05, (v) => Math.round(v * 100) + '%', 'Главный способ поднять FPS: сцена рисуется меньше, а символы остаются чёткими.'],
+  ['autoRes', 'Авто-разрешение', 'check', 0, 0, 0, null, 'Само снижает разрешение 3D, когда FPS ниже цели, и возвращает, когда есть запас.'],
+  ['target', 'Цель FPS для авто-разрешения', 'range', 30, 120, 5, (v) => v, ''],
+  ['grass', 'Густота травы', 'range', 0.2, 1, 0.05, (v) => Math.round(v * 100) + '%', 'Трава — самая тяжёлая часть сцены.'],
+  ['baseR', 'Дальность прорисовки', 'range', 2, 4, 1, (v) => (v * 32) + ' м', ''],
+  ['wind', 'Ветер в траве', 'check', 0, 0, 0, null, ''],
+  ['trees', 'Деревья', 'check', 0, 0, 0, null, ''],
+  ['clouds', 'Облака', 'range', 0, 45, 1, (v) => v, ''],
+  ['lights', 'Фонари со светом', 'range', 0, 4, 1, (v) => v, 'Каждый точечный свет удорожает всю сцену.'],
+  ['bloomOn', 'Свечение (bloom)', 'check', 0, 0, 0, null, ''],
+  ['msaa', 'Сглаживание (MSAA)', 'select', 0, 0, 0, [[0, 'выкл'], [2, '2×'], [4, '4×']], ''],
+  ['fpsCap', 'Ограничение FPS', 'select', 0, 0, 0, [[0, 'нет'], [30, '30'], [60, '60'], [90, '90']], 'Ровные 30/60 вместо скачков, меньше нагрев ноутбука.'],
+];
+function buildSettings() {
+  const box = $('sList');
+  box.innerHTML = '';
+  for (const [key, label, type, min, max, step, fmt, hint] of SETTINGS) {
+    const row = document.createElement('label');
+    row.className = 'srow';
+    const v = cfg[key];
+    let input;
+    if (type === 'range') {
+      input = document.createElement('input'); input.type = 'range'; input.min = min; input.max = max; input.step = step; input.value = v;
+    } else if (type === 'check') {
+      input = document.createElement('input'); input.type = 'checkbox'; input.checked = !!v;
+    } else {
+      input = document.createElement('select');
+      for (const [val, txt] of fmt) { const o = document.createElement('option'); o.value = val; o.textContent = txt; if (+val === +v) o.selected = true; input.appendChild(o); }
+    }
+    const out = document.createElement('b');
+    const show = () => { out.textContent = type === 'range' ? fmt(+input.value) : ''; };
+    show();
+    input.addEventListener('input', () => {
+      const over = store.get('aw3_over', {});
+      over[key] = type === 'check' ? input.checked : +input.value;
+      store.set('aw3_over', over);
+      autoQuality = false;
+      if (key === 'scale') dynScale = 1;
+      show();
+      onResize();
+    });
+    const lab = document.createElement('span');
+    lab.textContent = label;
+    if (hint) { const sm = document.createElement('small'); sm.textContent = hint; lab.appendChild(sm); }
+    row.append(lab, input, out);
+    box.appendChild(row);
+  }
+}
+function toggleSettings(open = !$('settings').classList.contains('on')) {
+  $('settings').classList.toggle('on', open);
+  if (open) { buildSettings(); if (locked()) document.exitPointerLock(); }
+}
+$('sClose').onclick = () => toggleSettings(false);
+document.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => { setQuality(+b.dataset.preset); buildSettings(); }));
+$('openSettings').onclick = () => toggleSettings(true);
 
 function placeCamera(dist, pitchIn) {
   // below the lowest orbit angle the camera stops sinking and looks up at the sky instead

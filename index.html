@@ -87,6 +87,20 @@
     color: #cfeee2; font: 12px inherit; font-family: inherit; padding: 4px 6px; user-select: text; -webkit-user-select: text; }
   .row input[type=checkbox] { accent-color: #8fe0be; width: 16px; height: 16px; }
   #net.on { color: #8fe0be; } #net.wait { color: #ffd08a; } #net.err { color: #ff8a80; }
+  #settings { position: fixed; inset: 0; z-index: 30; display: none; align-items: center; justify-content: center; background: rgba(2,5,7,.6); }
+  #settings.on { display: flex; }
+  .sbox { width: min(560px, 94vw); max-height: 88vh; overflow: auto; border: 1px solid var(--line); background: rgba(4,10,12,.95); padding: 14px 16px; font-size: 12px; }
+  .shead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; letter-spacing: .2em; }
+  .shead span { flex: 1; color: #8fe0be; letter-spacing: .05em; }
+  .shead button, .spresets button, button.link { background: transparent; color: #cfeee2; border: 1px solid var(--line); font: 12px inherit; font-family: inherit; padding: 3px 8px; cursor: pointer; }
+  button.link { margin-top: 8px; border: 0; color: #7fa89a; }
+  .spresets { margin-bottom: 8px; color: #7fa89a; } .spresets button { margin-left: 6px; }
+  .srow { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(140,220,190,.1); }
+  .srow span { flex: 1; } .srow small { display: block; color: #5d7c72; font-size: 10px; margin-top: 2px; }
+  .srow input[type=range] { width: 150px; accent-color: #8fe0be; } .srow b { width: 52px; text-align: right; color: #8fe0be; }
+  .srow select { background: #071012; color: #cfeee2; border: 1px solid var(--line); font-family: inherit; }
+  .snote { margin-top: 8px; color: #5d7c72; font-size: 11px; }
+  #bSet { right: 380px; }
   #tags { position: fixed; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
   .tag { position: absolute; left: 0; top: 0; font-size: 11px; letter-spacing: .08em; color: #fff; white-space: nowrap;
     text-shadow: 0 0 4px #000, 0 0 8px rgba(143,224,190,.6); }
@@ -118,6 +132,7 @@
   #bSpec { width: 60px; height: 60px; right: calc(112px + env(safe-area-inset-right)); bottom: calc(172px + env(safe-area-inset-bottom)); font-size: 22px; color: #9ff; }
   #bBlock { width: 64px; height: 64px; right: calc(190px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); font-size: 24px; }
   #bX { right: 242px; }
+  #bSit { right: 334px; }
   #bJump { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(100px + env(safe-area-inset-bottom)); font-size: 22px; }
   #bDash { width: 60px; height: 60px; right: calc(118px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
   .sm { width: 40px; height: 40px; font-size: 13px; top: calc(36px + env(safe-area-inset-top)); }
@@ -155,6 +170,7 @@
     </div>
     <div class="keys" id="onlineNote">все в одной комнате видят друг друга · Tab — список игроков</div>
     <button id="play">НАЧАТЬ</button>
+    <button id="openSettings" class="link">⚙ настройки графики</button>
     <div class="keys">← → герой · ↑ оружие · ↓ доспехи · Enter — начать</div>
   </div>
 </div>
@@ -163,21 +179,29 @@
   <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span> · <span id="net"></span>
     <div id="hp"><i id="hpbar"></i></div>
     <div id="st" class="bar"><i id="stbar"></i></div>
-    <div id="en" class="bar" title="кастер"><i id="enbar"></i></div></div>
+    <div id="en" class="bar" title="костёр"><i id="enbar"></i></div></div>
   <div id="fps"></div>
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
 Shift — бег (×2)             Пробел — прыжок, Shift+Пробел — прыжок ×2
 ПКМ / J — быстрый удар (3 подряд — комбо)   ЛКМ / U — тяжёлый удар
-E — особый приём оружия   Q / C / колёсико (держать) — блок   K — перекат
+E — особый приём оружия   Q / колёсико (держать) — блок   K — перекат   C — сесть / встать
 V — вид камеры   колесо — зум   X — дракон (атакует только вызвавшего)
 1–4 или R — оружие          Z — доспехи рыцаря
 T — день (солнце) / ночь (луна)   N — звук   M — карта
-G — качество   F — экран    Esc — курсор, ещё раз — меню</div>
+G — качество   O — настройки графики   F — экран   Esc — меню</div>
 </div>
 <div id="pause">НАЖМИТЕ, ЧТОБЫ ПРОДОЛЖИТЬ<small>мышь — камера · правая кнопка — удар · Esc ещё раз — меню героя</small></div>
 <div id="map"><div><canvas id="mapc"></canvas></div></div>
 <div id="toast"></div>
 <div id="hurt"></div>
+<div id="settings">
+  <div class="sbox">
+    <div class="shead"><b>НАСТРОЙКИ ГРАФИКИ</b><span id="sFps"></span><button id="sClose">✕</button></div>
+    <div class="spresets">Готовые наборы: <button data-preset="0">высокое</button><button data-preset="1">среднее</button><button data-preset="2">низкое</button></div>
+    <div id="sList"></div>
+    <div class="snote">Изменения применяются сразу и сохраняются в браузере. O — открыть / закрыть.</div>
+  </div>
+</div>
 <div id="tags"></div>
 <div id="feed"></div>
 <div id="players"></div>
@@ -192,6 +216,8 @@ G — качество   F — экран    Esc — курсор, ещё раз
   <div class="btn" id="bDash">↺</div>
   <div class="btn" id="bJump">⤒</div>
   <div class="btn sm" id="bX">🐉</div>
+  <div class="btn sm" id="bSit">⤓</div>
+  <div class="btn sm" id="bSet">⚙</div>
   <div class="btn sm" id="bT">☾</div>
   <div class="btn sm" id="bM">M</div>
   <div class="btn sm" id="bE">≡</div>
@@ -210,7 +236,7 @@ G — качество   F — экран    Esc — курсор, ещё раз
   <div id="bar"><i></i></div>
   <div id="err"></div>
 </div>
-<script src="js/vendor/photon-realtime.js?v=250"></script>
-<script type="module" src="js/main.js?v=250"></script>
+<script src="js/vendor/photon-realtime.js?v=260"></script>
+<script type="module" src="js/main.js?v=260"></script>
 </body>
 </html>
