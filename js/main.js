@@ -5,18 +5,18 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { FinalPass } from './post.js?v=270';
-import { Profiler } from './profiler.js?v=270';
+import { FinalPass } from './post.js?v=280';
+import { Profiler } from './profiler.js?v=280';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js?v=270';
-import { Sound } from './audio.js?v=270';
-import { Dragon } from './dragon.js?v=270';
-import { Clouds } from './clouds.js?v=270';
-import { Net } from './net.js?v=270';
-import { Campfire } from './campfire.js?v=270';
-import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=270';
+import { AsciiPass, makeAtlas } from './ascii.js?v=280';
+import { Sound } from './audio.js?v=280';
+import { Dragon } from './dragon.js?v=280';
+import { Clouds } from './clouds.js?v=280';
+import { Net } from './net.js?v=280';
+import { Campfire } from './campfire.js?v=280';
+import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=280';
 
-const VERSION = '2.7.0';
+const VERSION = '2.8.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -1082,12 +1082,18 @@ window.AW.dragon = () => dragonState;
 window.AW.ev = (e) => pendingEvents.push(e);
 window.AW.renderer = renderer;
 let gameMode = 'loading';  // loading | menu | play
+let stepErrors = 0;
 let choice = 0;
 worker.onerror = (e) => fail(e.message || 'worker error');
 worker.onmessage = (ev) => {
   const m = ev.data;
   if (m.type === 'progress') setStatus(m.text, m.p);
   else if (m.type === 'error') fail(m.message);
+  else if (m.type === 'stepError') {
+    inFlight = false;
+    console.error('game step failed:', m.message);
+    if (!(stepErrors++ % 50)) toast('сбой шага логики, игра продолжается');
+  }
   else if (m.type === 'ready') {
     Object.assign(state, { x: m.x, y: m.y, z: m.z });
     ready = true;
@@ -1353,16 +1359,29 @@ function updateNetHud() {
     el.textContent = `онлайн · комната «${net.room}» · игроков: ${remotes.size + 1}`;
     el.className = 'on';
     $('players').innerHTML = [`<b>${escapeHtml(net.nick)}</b> (вы)`, ...[...remotes.values()].map((r) => escapeHtml(r.nick || '…'))].join('<br>');
-  } else if (net.status === 'connecting') { el.textContent = 'подключение…'; el.className = 'wait'; }
+  } else if (net.status === 'connecting') { el.textContent = net.lastText || 'подключение…'; el.className = 'wait'; el.title = net.lastReason || ''; }
   else if (net.status === 'error') { el.textContent = 'онлайн недоступен: ' + (net.lastText || ''); el.className = 'err'; }
   else { el.textContent = net.available ? 'офлайн' : ''; el.className = ''; }
 }
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-net.onStatus = (st, text) => { net.lastText = text; updateNetHud(); if (st === 'online') toast('Онлайн: комната «' + net.room + '»'); };
+let wasOnline = false;
+net.onStatus = (st, text) => {
+  net.lastText = text; updateNetHud();
+  if (st === 'online') { toast(wasOnline ? 'Связь восстановлена' : 'Онлайн: комната «' + net.room + '»'); wasOnline = true; }
+  else if (st === 'connecting' && wasOnline && net.retries === 1) toast('Связь с сервером потеряна, переподключаюсь…');
+};
 function updateRemotes(dt, now) {
+  for (const [id, r] of remotes) {
+    // a player we have not heard from for 10 s left without saying goodbye (lost connection)
+    const p = net.players.get(id);
+    if (p && performance.now() - p.t > 10000) { net.players.delete(id); dropRemote(id); continue; }
+    try { updateRemote(r, dt, now); } catch (e) { console.error('remote update failed', e); }
+  }
+}
+function updateRemote(r, dt, now) {
   const W = innerWidth, H = innerHeight;
-  for (const r of remotes.values()) {
-    if (!r.pos) continue;
+  {
+    if (!r.pos) return;
     // smooth toward the latest network position (state arrives ~12 times a second)
     r.pos.lerp(r.target, Math.min(1, dt * 10));
     let dy = r.tyaw - r.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); r.yaw += dy * Math.min(1, dt * 10);

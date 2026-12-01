@@ -183,6 +183,8 @@ onmessage = async (ev) => {
       postMessage({ type: 'minimap', img, size: m.size }, [img.buffer]);
     }
   } catch (e) {
-    postMessage({ type: 'error', message: String(e && e.message || e) });
+    // a failed game step must not freeze the game: report it and let the next step run
+    if (m.type === 'step') postMessage({ type: 'stepError', id: m.id, message: String(e && e.message || e).slice(-600) });
+    else postMessage({ type: 'error', message: String(e && e.message || e) });
   }
 };

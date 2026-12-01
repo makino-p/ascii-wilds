@@ -185,67 +185,77 @@ class Game:
         sprint = bool(int(held) & 1)
         want_block = bool(int(held) & 2)
         if others is not None:
-            o = list(others)
-            self.others = [(int(o[i]), float(o[i + 1]), float(o[i + 2]), float(o[i + 3])) for i in range(0, len(o) - 3, 4)]
+            try:
+                o = list(others)
+                lst = [(int(o[i]), float(o[i + 1]), float(o[i + 2]), float(o[i + 3])) for i in range(0, len(o) - 3, 4)]
+                self.others = [t for t in lst if all(math.isfinite(v) for v in t[1:])]
+            except Exception:
+                self.others = []
         h = HEROES[self.hero]
         for e in str(events).split(","):
             if not e:
                 continue
-            if e.startswith("hero:"):
-                self.hero = int(e[5:]) % 2
-                h = HEROES[self.hero]
-            elif e.startswith("weapon:"):
-                self.weapon = int(e[7:]) % 4
-            elif e.startswith("notrees:"):
-                self.no_trees = e[8:] == "1"
-            elif e == "dragon":
-                self.dragon["mode"] = 1 - self.dragon["mode"]
-                self.dragon["parried"] = 0
-                self.dragon["fire"] = 2.0
-                self.cues.append("roar")
-            elif e.split(":")[0] in ("attack", "light", "heavy", "special"):
-                parts = e.split(":")
-                kind = "light" if parts[0] == "attack" else parts[0]
-                aim = float(parts[1]) if len(parts) > 1 and parts[1] else None
-                if self.act is None:
-                    self._start_move(kind, aim)
-                elif kind == "light":
-                    self.queued = aim if aim is not None else True
-            elif e.startswith("dmg:"):
-                self._take_hit(e[4:].split(":"))
-            elif e == "stagger":
-                self._stagger(0.8)
-            elif e == "sit":
-                if self.sitting:
-                    self.sitting = False
-                    self.cues.append("stand")
-                elif not self.air and self.act is None and self.dodge_t < 0 and self.down_t < 0:
-                    self.sitting = True
-                    self.vx = self.vz = 0.0
-                    self.cues.append("sit")
-            elif e == "placefire" or e.startswith("placefire:"):
-                # light the campfire a couple of metres in front of the hero
-                fx = self.x + math.sin(self.yaw) * 2.2
-                fz = self.z + math.cos(self.yaw) * 2.2
-                self.fire = (fx, self.height(fx, fz), fz)
-            elif e.startswith("taken:"):
-                self.taken[e[6:]] = self.time
-            elif e == "jump" and not self.air and self.land_t > 0.12 and not self.sitting:
-                self.air = True
-                # Shift+jump: twice the height (v scales with sqrt of height)
-                self.vy = h["jump"] * (math.sqrt(SPRINT) if sprint else 1.0)
-                self.cues.append("jump2" if sprint else "jump")
-            elif e in ("dash", "dodge") and self.dodge_t < 0 and self.act is None and self.stun_t <= 0 \
-                    and self.down_t < 0 and self.stamina >= DODGE_COST:
-                # dodge roll: short burst with invulnerability frames
-                self.dodge_t = 0.0
-                self._spend(DODGE_COST)
-                m = math.hypot(mx, mz)
-                self.dodge_dir = (mx / m, mz / m) if m > 0.2 else (-math.sin(self.yaw), -math.cos(self.yaw))
-                self.cues.append("dash")
-            elif e.startswith("tp:"):
-                a, b = e[3:].split(":")
-                self.x, self.z = float(a), float(b)
+            if 'nan' in e.lower() or 'undefined' in e:
+                continue          # a malformed network event must never break the game
+            try:
+                if e.startswith("hero:"):
+                    self.hero = int(e[5:]) % 2
+                    h = HEROES[self.hero]
+                elif e.startswith("weapon:"):
+                    self.weapon = int(e[7:]) % 4
+                elif e.startswith("notrees:"):
+                    self.no_trees = e[8:] == "1"
+                elif e == "dragon":
+                    self.dragon["mode"] = 1 - self.dragon["mode"]
+                    self.dragon["parried"] = 0
+                    self.dragon["fire"] = 2.0
+                    self.cues.append("roar")
+                elif e.split(":")[0] in ("attack", "light", "heavy", "special"):
+                    parts = e.split(":")
+                    kind = "light" if parts[0] == "attack" else parts[0]
+                    aim = float(parts[1]) if len(parts) > 1 and parts[1] else None
+                    if self.act is None:
+                        self._start_move(kind, aim)
+                    elif kind == "light":
+                        self.queued = aim if aim is not None else True
+                elif e.startswith("dmg:"):
+                    self._take_hit(e[4:].split(":"))
+                elif e == "stagger":
+                    self._stagger(0.8)
+                elif e == "sit":
+                    if self.sitting:
+                        self.sitting = False
+                        self.cues.append("stand")
+                    elif not self.air and self.act is None and self.dodge_t < 0 and self.down_t < 0:
+                        self.sitting = True
+                        self.vx = self.vz = 0.0
+                        self.cues.append("sit")
+                elif e == "placefire" or e.startswith("placefire:"):
+                    # light the campfire a couple of metres in front of the hero
+                    fx = self.x + math.sin(self.yaw) * 2.2
+                    fz = self.z + math.cos(self.yaw) * 2.2
+                    self.fire = (fx, self.height(fx, fz), fz)
+                elif e.startswith("taken:"):
+                    self.taken[e[6:]] = self.time
+                elif e == "jump" and not self.air and self.land_t > 0.12 and not self.sitting:
+                    self.air = True
+                    # Shift+jump: twice the height (v scales with sqrt of height)
+                    self.vy = h["jump"] * (math.sqrt(SPRINT) if sprint else 1.0)
+                    self.cues.append("jump2" if sprint else "jump")
+                elif e in ("dash", "dodge") and self.dodge_t < 0 and self.act is None and self.stun_t <= 0 \
+                        and self.down_t < 0 and self.stamina >= DODGE_COST:
+                    # dodge roll: short burst with invulnerability frames
+                    self.dodge_t = 0.0
+                    self._spend(DODGE_COST)
+                    m = math.hypot(mx, mz)
+                    self.dodge_dir = (mx / m, mz / m) if m > 0.2 else (-math.sin(self.yaw), -math.cos(self.yaw))
+                    self.cues.append("dash")
+                elif e.startswith("tp:"):
+                    a, b = e[3:].split(":")
+                    self.x, self.z = float(a), float(b)
+            except Exception as ex:   # skip the bad event, keep playing
+                self.cues.append("badevent")
+                print("bad event", e, ex)
 
         if self.down_t >= 0:
             mx = mz = 0.0
