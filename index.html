@@ -76,6 +76,16 @@
   #parry { position: fixed; left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 6;
     font-size: 12px; letter-spacing: .3em; color: #ffd08a; text-shadow: 0 0 10px rgba(255,150,60,.8); display: none; pointer-events: none; }
   #parry.on { display: block; }
+  .row input[type=text], .row input:not([type]) { flex: 1; min-width: 0; background: rgba(0,0,0,.35); border: 1px solid var(--line);
+    color: #cfeee2; font: 12px inherit; font-family: inherit; padding: 4px 6px; user-select: text; -webkit-user-select: text; }
+  .row input[type=checkbox] { accent-color: #8fe0be; width: 16px; height: 16px; }
+  #net.on { color: #8fe0be; } #net.wait { color: #ffd08a; } #net.err { color: #ff8a80; }
+  #tags { position: fixed; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
+  .tag { position: absolute; left: 0; top: 0; font-size: 11px; letter-spacing: .08em; color: #fff; white-space: nowrap;
+    text-shadow: 0 0 4px #000, 0 0 8px rgba(143,224,190,.6); }
+  #players { position: fixed; right: 12px; top: 40px; z-index: 6; display: none; font-size: 12px; line-height: 1.7; color: #cfeee2;
+    border: 1px solid var(--line); background: rgba(3,8,9,.75); padding: 8px 12px; pointer-events: none; }
+  #players.on { display: block; }
   #help { position: absolute; right: 12px; bottom: 12px; font-size: 11px; line-height: 1.6; color: #a9cfc1;
     border: 1px solid var(--line); background: rgba(3, 8, 9, .6); padding: 8px 12px; white-space: pre; }
   #help.hide { display: none; }
@@ -130,15 +140,17 @@
     <div class="loadout">
       <div class="row"><span>ОРУЖИЕ</span><button id="wPrev">‹</button><b id="wName">Катана</b><button id="wNext">›</button></div>
       <div class="row"><span>ВРЕМЯ</span><button id="dNight" class="tog">☾ Ночь</button><button id="dDay" class="tog">☀ День</button></div>
+      <div class="row"><span>ОНЛАЙН</span><input id="online" type="checkbox"><input id="nick" maxlength="16" placeholder="ваше имя"><input id="room" maxlength="24" placeholder="комната"></div>
       <div class="row" id="aRow"><span>ДОСПЕХИ</span><button id="aPrev">‹</button><b id="aName">Королевские латы</b><button id="aNext">›</button></div>
     </div>
+    <div class="keys" id="onlineNote">все в одной комнате видят друг друга · Tab — список игроков</div>
     <button id="play">НАЧАТЬ</button>
     <div class="keys">← → герой · ↑ оружие · ↓ доспехи · Enter — начать</div>
   </div>
 </div>
 
 <div id="hud">
-  <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span>
+  <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span> · <span id="net"></span>
     <div id="hp"><i id="hpbar"></i></div></div>
   <div id="fps"></div>
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
@@ -153,6 +165,8 @@ G — качество   F — экран    Esc — курсор, ещё раз
 <div id="map"><div><canvas id="mapc"></canvas></div></div>
 <div id="toast"></div>
 <div id="hurt"></div>
+<div id="tags"></div>
+<div id="players"></div>
 <div id="parry"></div>
 
 <div id="touch">
@@ -179,6 +193,7 @@ G — качество   F — экран    Esc — курсор, ещё раз
   <div id="bar"><i></i></div>
   <div id="err"></div>
 </div>
+<script src="js/vendor/photon-realtime.js"></script>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

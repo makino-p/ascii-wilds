@@ -10,9 +10,10 @@ import { AsciiPass, makeAtlas } from './ascii.js';
 import { Sound } from './audio.js';
 import { Dragon } from './dragon.js';
 import { Clouds } from './clouds.js';
+import { Net } from './net.js';
 import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js';
 
-const VERSION = '2.2.3';
+const VERSION = '2.3.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -892,6 +893,7 @@ function handleCues(cues) {
   const h = heroes[state.hero];
   for (const c of cues.split(',')) {
     if (c === 'slash') {
+      net.sendAction(['slash', state.attackDir, state.attackDur, state.reach]);
       spawnSlash(h, state.attackDir, state.attackDur, state.reach);
       swingSound(h);
       // the blade's wind flattens a fan of grass in front of the hero
@@ -949,6 +951,7 @@ function handleCues(cues) {
       for (let i = 0; i < 14; i++) emit(state.x, gy + 0.1, state.z, (Math.random() - 0.5) * 2.5, 0.5 + Math.random(), (Math.random() - 0.5) * 2.5, 0.6, 0.35, 0.55, 0.4, 0.04, 3, 0.95);
       trample(state.x, state.z, 0.9, 0, 0, 0.8, true);
     } else if (c.startsWith('land:')) {
+      net.sendAction(['land']);
       const v = +c.slice(5);
       state.landV = v;
       sound.play('land_grass', Math.min(1, 0.35 + v * 0.08), 0.95);
@@ -962,6 +965,7 @@ function handleCues(cues) {
       camDip = Math.min(0.35, v * 0.035);
       if (state.depth > 0.05) { spawnRipple(state.x, state.z); spawnRipple(state.x, state.z); }
     } else if (c === 'dash') {
+      net.sendAction(['dash']);
       for (let i = 0; i < 4; i++) setTimeout(() => spawnGhost(heroes[state.hero], state.hero), i * 45);
       sound.play('swoosh', 0.55, 1.25); sound.play(state.hero ? 'gear' : 'cloth', 0.45);
       sound.play('land_grass', 0.5, 1.0, 0.24);
@@ -969,6 +973,99 @@ function handleCues(cues) {
       spawnRipple(state.x, state.z);
       for (let i = 0; i < 10; i++) emit(state.x, 0.05, state.z, (Math.random() - 0.5) * 2.5, 1.5 + Math.random() * 2, (Math.random() - 0.5) * 2.5, 0.6, 0.6, 0.75, 1.0, 0.04, 9, 0.98);
     }
+  }
+}
+
+// =================================================================== online (Photon)
+const net = new Net();
+window.AW.net = net;
+const remotes = new Map();   // actorNr -> remote hero
+const tmpProj = new THREE.Vector3();
+function makeRemote(kind, armor) {
+  const rig = kind ? buildKnight(armor) : buildSamurai();
+  scene.add(rig.root);
+  const tag = document.createElement('div');
+  tag.className = 'tag';
+  $('tags').appendChild(tag);
+  return { rig, kind, armor, weapon: -1, pos: null, target: new THREE.Vector3(), yaw: 0, tyaw: 0, s: {}, tag, nick: '' };
+}
+function dropRemote(id) {
+  const r = remotes.get(id);
+  if (!r) return;
+  scene.remove(r.rig.root);
+  r.tag.remove();
+  remotes.delete(id);
+  updateNetHud();
+}
+// state layout shared by sender and receivers
+function packState() {
+  return [state.x, state.y, state.z, state.yaw, state.speed, state.walk, state.attackT, state.attackDir, state.attackDur,
+    state.air ? 1 : 0, state.vy, state.landT, state.dash, state.hero, loadout.weapon[state.hero], loadout.armor,
+    state.hp ?? 100, state.down ? 1 : 0, state.hurtT ?? 9, state.depth];
+}
+net.onState = (id, nick, a) => {
+  const kind = a[13] | 0, weapon = a[14] | 0, armor = a[15] | 0;
+  let r = remotes.get(id);
+  if (r && (r.kind !== kind || (kind === 1 && r.armor !== armor))) { dropRemote(id); r = null; }
+  if (!r) { r = makeRemote(kind, armor); remotes.set(id, r); updateNetHud(); }
+  if (r.weapon !== weapon) { equip(r.rig, weapon); r.weapon = weapon; }
+  if (r.nick !== nick) { r.nick = nick; r.tag.textContent = nick; updateNetHud(); }
+  r.target.set(a[0], a[1], a[2]);
+  if (!r.pos) r.pos = r.target.clone();
+  r.tyaw = a[3];
+  r.s = { speed: a[4], walk: a[5], attackT: a[6], attackDir: a[7], attackDur: a[8], air: a[9] > 0.5, vy: a[10], landT: a[11],
+    dash: a[12] > 0.5, hp: a[16], down: a[17] > 0.5, hurtT: a[18], depth: a[19] };
+  r.walk0 = a[5]; r.tWalk = performance.now();
+};
+net.onAction = (id, a) => {
+  const r = remotes.get(id);
+  if (!r || !r.pos) return;
+  const d = Math.hypot(r.pos.x - state.x, r.pos.z - state.z), vol = Math.max(0, 1 - d / 40);
+  if (a[0] === 'slash') {
+    spawnSlash(r.rig, a[1], a[2], a[3]);
+    if (vol > 0) sound.play(r.kind ? 'whoosh_m' : 'whoosh_s', 0.8 * vol, 1.0);
+    for (let k = -1.2; k <= 1.2; k += 0.3) trample(r.pos.x + Math.sin(r.yaw + k) * 1.4, r.pos.z + Math.cos(r.yaw + k) * 1.4, 0.6, Math.sin(r.yaw + k), Math.cos(r.yaw + k), 0.9, false);
+  } else if (a[0] === 'land') {
+    if (vol > 0) sound.play('land_grass', 0.6 * vol);
+    trample(r.pos.x, r.pos.z, 1.1, 0, 0, 1, true);
+  } else if (a[0] === 'dash') {
+    if (vol > 0) sound.play('swoosh', 0.5 * vol, 1.25);
+  }
+};
+net.onLeave = (id) => dropRemote(id);
+net.onStatus = () => updateNetHud();
+function updateNetHud() {
+  const el = $('net');
+  if (net.status === 'online') {
+    el.textContent = `онлайн · комната «${net.room}» · игроков: ${remotes.size + 1}`;
+    el.className = 'on';
+    $('players').innerHTML = [`<b>${escapeHtml(net.nick)}</b> (вы)`, ...[...remotes.values()].map((r) => escapeHtml(r.nick || '…'))].join('<br>');
+  } else if (net.status === 'connecting') { el.textContent = 'подключение…'; el.className = 'wait'; }
+  else if (net.status === 'error') { el.textContent = 'онлайн недоступен: ' + (net.lastText || ''); el.className = 'err'; }
+  else { el.textContent = net.available ? 'офлайн' : ''; el.className = ''; }
+}
+const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+net.onStatus = (st, text) => { net.lastText = text; updateNetHud(); if (st === 'online') toast('Онлайн: комната «' + net.room + '»'); };
+function updateRemotes(dt, now) {
+  const W = innerWidth, H = innerHeight;
+  for (const r of remotes.values()) {
+    if (!r.pos) continue;
+    // smooth toward the latest network position (state arrives ~12 times a second)
+    r.pos.lerp(r.target, Math.min(1, dt * 10));
+    let dy = r.tyaw - r.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); r.yaw += dy * Math.min(1, dt * 10);
+    r.rig.root.position.copy(r.pos);
+    r.rig.root.rotation.set(r.s.down ? -1.35 : 0, r.yaw, 0);
+    if (r.s.down) r.rig.root.position.y += 0.25;
+    // keep the walk cycle running between packets
+    const since = Math.min(0.25, (performance.now() - (r.tWalk || performance.now())) / 1000);
+    const s = { ...r.s, walk: (r.walk0 ?? 0) + (r.s.air ? 0 : (r.s.speed || 0) / 0.8 * since) };
+    animate(r.rig, s, now);
+    if ((r.s.speed || 0) > 0.6 && !r.s.air && (r.s.depth || 0) < 0.05) trample(r.pos.x, r.pos.z, 0.6, 0, 0, 0.7, true);
+    // name tag above the head
+    tmpProj.set(r.pos.x, r.pos.y + 2.35, r.pos.z).project(camera);
+    const vis = tmpProj.z < 1 && Math.abs(tmpProj.x) < 1.1 && Math.abs(tmpProj.y) < 1.1 && r.pos.distanceTo(camera.position) < 70;
+    r.tag.style.display = vis ? 'block' : 'none';
+    if (vis) r.tag.style.transform = `translate(${(tmpProj.x * 0.5 + 0.5) * W}px, ${(-tmpProj.y * 0.5 + 0.5) * H}px) translate(-50%, -100%)`;
   }
 }
 
@@ -990,6 +1087,7 @@ const stick = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
 let drag = null;
 addEventListener('pointerdown', () => sound.start(), { once: true });
 addEventListener('keydown', (e) => {
+  if (e.target && e.target.tagName === 'INPUT') { if (e.code === 'Enter') { e.target.blur(); } return; }   // typing a name / room
   if (!sound.ctx) sound.start();
   if (e.repeat) { keys.add(e.code); return; }
   keys.add(e.code);
@@ -1006,6 +1104,7 @@ addEventListener('keydown', (e) => {
   if (map[e.code]) pendingEvents.push(map[e.code]);
   if (e.code === 'KeyT') toggleDay();
   if (e.code === 'KeyX') pendingEvents.push('dragon');
+  if (e.code === 'Tab') { e.preventDefault(); $('players').classList.toggle('on'); }
   if (e.code === 'KeyN') { sound.setMuted(!sound.muted); toast(sound.muted ? 'Звук выключен' : 'Звук включён'); }
   if (e.code === 'KeyV' || e.code === 'KeyC') setCamMode(cam.mode + 1);
   if (/^Digit[1-4]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
@@ -1140,6 +1239,10 @@ function updateLoadoutUI() {
   $('aName').textContent = ARMORS[loadout.armor].name;
 }
 function setDay(d) { dayTarget = d; store.set('aw3_day', d); $('dNight').classList.toggle('sel', !d); $('dDay').classList.toggle('sel', !!d); }
+$('nick').value = store.get('aw3_nick', '');
+$('room').value = store.get('aw3_room', 'общий');
+$('online').checked = store.get('aw3_online', true);
+if (!net.available) { $('online').checked = false; $('online').disabled = true; $('onlineNote').textContent = 'нужен Photon AppId (js/net-config.js)'; }
 $('dNight').onclick = () => setDay(0);
 setTimeout(() => setDay(dayTarget), 0);
 $('dDay').onclick = () => setDay(1);
@@ -1166,6 +1269,12 @@ function startGame() {
   $('hud').classList.add('on');
   $('touch').classList.add('on');
   $('heroName').textContent = choice ? 'РЫЦАРЬ' : 'САМУРАЙ';
+  const nick = $('nick').value.trim() || 'Странник', room = $('room').value.trim() || 'общий';
+  store.set('aw3_nick', nick); store.set('aw3_room', room); store.set('aw3_online', $('online').checked);
+  if ($('online').checked && net.available) {
+    if (!net.online || net.room !== room || net.nick !== nick) net.connect(nick, room);
+  } else if (net.client) net.disconnect();
+  updateNetHud();
   lockPointer();
   sound.start();
 }
@@ -1322,6 +1431,8 @@ function frame(nowMs) {
   if (hunting) $('parry').textContent = `отбито ${state.parried | 0} / 10`;
   $('hpbar').style.width = (state.hp ?? 100) + '%';
   $('hp').classList.toggle('low', (state.hp ?? 100) < 35);
+  if (gameMode === 'play') net.sendState(dt, packState());
+  updateRemotes(dt, now);
   updatePetals(hh.x, hh.z, dt);
   updateParticles(dt);
   updateFireflies(now, hh.x, hh.z, dt);
