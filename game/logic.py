@@ -41,6 +41,9 @@ class Game:
         self.air = False          # airborne?
         self.vy = 0.0
         self.land_t = 9.0         # time since the last landing (soft landing window)
+        self.wings = 0            # winged lights collected in the story: glide + flaps in the air
+        self.flaps = 0            # flaps left until the next landing
+        self.gliding = False
         self.no_trees = False
         # dragon: wanders high in the sky; 'X' makes it hunt the hero
         self.rng = np.random.default_rng((self.world.seed + 99) & 0xFFFFFFFF)
@@ -184,6 +187,7 @@ class Game:
         self.time += dt
         sprint = bool(int(held) & 1)
         want_block = bool(int(held) & 2)
+        jump_held = bool(int(held) & 4)
         if others is not None:
             try:
                 o = list(others)
@@ -235,6 +239,14 @@ class Game:
                     fx = self.x + math.sin(self.yaw) * 2.2
                     fz = self.z + math.cos(self.yaw) * 2.2
                     self.fire = (fx, self.height(fx, fz), fz)
+                elif e.startswith("wings:"):
+                    self.wings = max(0, int(e[6:]))
+                    self.flaps = min(self.wings, 4)
+                elif e == "jump" and self.air and self.flaps > 0 and self.down_t < 0:
+                    # a flap of the cape in the air (one per winged light, refilled on landing)
+                    self.flaps -= 1
+                    self.vy = max(self.vy, 0.0) + 4.2
+                    self.cues.append("flap")
                 elif e.startswith("taken:"):
                     self.taken[e[6:]] = self.time
                 elif e == "jump" and not self.air and self.land_t > 0.12 and not self.sitting:
@@ -271,6 +283,8 @@ class Game:
             mx, mz, m = mx / m, mz / m, 1.0
         wdur, wreach, wspeed = WEAPONS[self.hero][self.weapon]
         speed = h["speed"] * wspeed * (SPRINT if sprint and not self.blocking else 1.0)
+        if self.gliding:
+            speed *= 1.5            # soaring with the cape open
         if self.act is not None:
             speed *= 0.3
         # block: hold to guard, drains stamina, slows you down
@@ -333,13 +347,23 @@ class Game:
                 g = 5.5
             else:
                 g = 9.5
-            self.vy = max(self.vy - g * dt, -9.0)
+            # glide: holding jump while falling opens the cape (needs winged light)
+            self.gliding = self.wings > 0 and jump_held and self.vy < 0 and self.down_t < 0
+            if self.gliding:
+                g = 2.0
+                self.vy = max(self.vy - g * dt, -max(0.7, 2.4 - 0.2 * self.wings))
+                if self.vy < -3.0:
+                    self.vy += 12.0 * dt          # catch the fall smoothly
+            else:
+                self.vy = max(self.vy - g * dt, -9.0)
             self.y += self.vy * dt
             if self.y <= floor_y:
                 impact = -self.vy
                 self.y = floor_y
                 self.vy = 0.0
                 self.air = False
+                self.gliding = False
+                self.flaps = min(self.wings, 4)
                 self.land_t = 0.0
                 self.cues.append("land:%.1f" % impact)
         else:
@@ -382,7 +406,8 @@ class Game:
                 self.stamina, 1.0 if self.blocking else 0.0, self.dodge_t, float(KIND_CODE[a["kind"]]) if a else -1.0,
                 float(a["combo"]) if a else 0.0, self.energy, 1.0 if self.stun_t > 0 else 0.0,
                 1.0 if self.sitting else 0.0,
-                self.fire[0] if self.fire else 0.0, self.fire[1] if self.fire else -999.0, self.fire[2] if self.fire else 0.0], cues, balls
+                self.fire[0] if self.fire else 0.0, self.fire[1] if self.fire else -999.0, self.fire[2] if self.fire else 0.0,
+                1.0 if self.gliding else 0.0, float(self.flaps)], cues, balls
 
     # ---------------------------------------------------------------- dragon
     def _update_dragon(self, dt, reach, adur):
@@ -394,7 +419,9 @@ class Game:
             if d["target"] is None or np.linalg.norm(d["target"] - d["p"]) < 20 or d["t"] > 14:
                 a = self.rng.uniform(0, 6.283)
                 r = self.rng.uniform(20, 70)
-                d["target"] = np.array([self.x + np.cos(a) * r, self.y + self.rng.uniform(10, 22), self.z + np.sin(a) * r])
+                tx, tz = self.x + np.cos(a) * r, self.z + np.sin(a) * r
+                ty = max(self.y + self.rng.uniform(10, 22), max(self.height(tx, tz), 0.0) + 12.0)
+                d["target"] = np.array([tx, ty, tz])
                 d["t"] = 0.0
             want = d["target"] - d["p"]
             want = want / (np.linalg.norm(want) + 1e-6) * 15.0
@@ -414,8 +441,22 @@ class Game:
             if d["fire"] <= 0 and dist < 35 and self.down_t < 0:
                 self._breathe(hc)
                 d["fire"] = self.rng.uniform(1.8, 3.0)
+        # terrain avoidance: look ahead along the flight and climb over hills before reaching them
+        clear = 4.5 if d["mode"] == 1 else 9.0
+        ahead = d["p"] + d["v"] * 1.2
+        g_here = max(self.height(float(d["p"][0]), float(d["p"][2])), 0.0)
+        g_ahead = max(self.height(float(ahead[0]), float(ahead[2])), 0.0)
+        need = max(g_here, g_ahead) + clear - float(d["p"][1])
+        if need > 0:
+            want[1] = max(want[1], need * 3.0)
         d["v"] = d["v"] + (want - d["v"]) * k
         d["p"] = d["p"] + d["v"] * dt
+        # hard floor: the head never goes below the ground (+ body radius)
+        floor = g_here + 2.2
+        if d["p"][1] < floor:
+            d["p"][1] = floor
+            if d["v"][1] < 0:
+                d["v"][1] = 0.0
         # orbs
         keep = []
         hero_v = np.array([self.vx, 0.0, self.vz])

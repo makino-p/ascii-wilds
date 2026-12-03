@@ -5,18 +5,19 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { FinalPass } from './post.js?v=280';
-import { Profiler } from './profiler.js?v=280';
+import { FinalPass } from './post.js?v=290';
+import { Profiler } from './profiler.js?v=290';
+import { Story } from './story.js?v=290';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js?v=280';
-import { Sound } from './audio.js?v=280';
-import { Dragon } from './dragon.js?v=280';
-import { Clouds } from './clouds.js?v=280';
-import { Net } from './net.js?v=280';
-import { Campfire } from './campfire.js?v=280';
-import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=280';
+import { AsciiPass, makeAtlas } from './ascii.js?v=290';
+import { Sound } from './audio.js?v=290';
+import { Dragon } from './dragon.js?v=290';
+import { Clouds } from './clouds.js?v=290';
+import { Net } from './net.js?v=290';
+import { Campfire } from './campfire.js?v=290';
+import { buildSamurai, buildKnight, animate, equip, WEAPONS, ARMORS } from './heroes.js?v=290';
 
-const VERSION = '2.8.0';
+const VERSION = '2.9.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -252,20 +253,41 @@ function decayTrample(dt) {
   if (any || trDirty.on) { trTex.needsUpdate = true; trDirty.on = false; }
 }
 
+// circles where grass must not grow (campfires): xz, inner radius, outer radius
+const clearU = { value: Array.from({ length: 8 }, () => new THREE.Vector4()) };
+function updateGrassClear() {
+  const L = clearU.value;
+  let n = 0;
+  const add = (x, z, r = 1.25) => { if (n < 8) L[n++].set(x, z, r, r + 0.65); };
+  if (state.fireY > -900) add(state.fireX, state.fireZ);
+  for (const r of remotes.values()) if (r.fire && r.fire.root.visible !== false && r.fire.placed) add(r.fire.root.position.x, r.fire.root.position.z);
+  for (const c of story.clearings()) if (c.y !== null) add(c.x, c.z, c.r0 || 1.25);
+  for (let i = n; i < 8; i++) L[i].set(0, 0, 0, 0);
+}
 // strokes: grass, flowers and foliage – raw thin lines (alpha 0 = no ASCII)
 function strokeMaterial(sway, push) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...shared, uSway: { value: sway }, uPush: { value: push }, uTrample: { value: trTex } },
+    uniforms: { ...shared, uSway: { value: sway }, uPush: { value: push }, uTrample: { value: trTex }, uClear: clearU },
     vertexShader: /* glsl */`
       attribute vec4 acol;
       uniform float uTime, uSway, uPush, uDay;
       uniform vec3 uHero;
       uniform sampler2D uTrample;
+      uniform vec4 uClear[8];          // campfires etc.: xz centre, inner radius, outer radius
       varying vec3 vCol; varying float vDist;
       float h1(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
       void main(){
         vec3 p = (modelMatrix * vec4(position, 1.0)).xyz;   // grass is int16 relative to its chunk
         float w = acol.a;
+        // no grass on and around a campfire: blades sink into the ground there, shorter towards the edge
+        float keep = 1.0;
+        for (int i = 0; i < 8; i++) {
+          vec4 c = uClear[i];
+          if (c.w <= 0.0) break;
+          keep = min(keep, smoothstep(c.z, c.w, length(p.xz - c.xy)));
+        }
+        if (keep < 0.02) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vCol = vec3(0.0); vDist = 0.0; return; }
+        p.y -= (1.0 - keep) * w * 0.6;
         float rnd = h1(floor(p.xz * 7.0));
         // wind slowly turns over time
         float wa = 0.4 + sin(uTime * 0.05) * 0.6;
@@ -1081,6 +1103,8 @@ let pendingEvents = [];
 window.AW.dragon = () => dragonState;
 window.AW.ev = (e) => pendingEvents.push(e);
 window.AW.renderer = renderer;
+window.AW.heightAt = (x, z) => heightAt(x, z);
+window.AW.camera = camera;
 let gameMode = 'loading';  // loading | menu | play
 let stepErrors = 0;
 let choice = 0;
@@ -1105,7 +1129,7 @@ worker.onmessage = (ev) => {
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
     Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, parried: s[30],
-      stamina: s[31], block: s[32] > 0.5, dodgeT: s[33], actKind: s[34] | 0, combo: s[35] | 0, energy: s[36], stun: s[37] > 0.5, sit: s[38] > 0.5, fireX: s[39], fireY: s[40], fireZ: s[41], time: now });
+      stamina: s[31], block: s[32] > 0.5, dodgeT: s[33], actKind: s[34] | 0, combo: s[35] | 0, energy: s[36], stun: s[37] > 0.5, sit: s[38] > 0.5, fireX: s[39], fireY: s[40], fireZ: s[41], glide: s[42] > 0.5, flaps: s[43] | 0, time: now });
     dragonState.p.set(s[20], s[21], s[22]); dragonState.v.set(s[23], s[24], s[25]); dragonState.mode = s[26];
     if (m.balls) syncOrbs(m.balls);
     for (const c of m.chunks) onChunk(c);
@@ -1163,6 +1187,7 @@ function handleCues(cues) {
       takeCrystal(p[1], true);
       net.sendAction(['taken', p[1]]);
       sound.play('orb', 0.6, 1.6);
+      story.onCue('crystal');
       if (p[2] === '1') toast('Костёр снова горит!');
     } else if (p[0] === 'firedied') { toast('Костёр погас — найдите кристалл!');
     } else if (p[0] === 'sit') { sound.play(state.hero ? 'gear' : 'cloth', 0.4, 0.9);
@@ -1193,12 +1218,18 @@ function handleCues(cues) {
       $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on');
       shake = 0.4;
     } else if (c === 'retreat') {
+      story.onCue('retreat');
       toast('Дракон отступил в облака');
       sound.play('swoosh', 0.9, 0.35); sound.play('orb', 0.4, 0.6, 0.2);
     } else if (c === 'down') {
       toast('Повержен…');
     } else if (c === 'revive') {
       toast('Снова в строю');
+    } else if (c === 'flap') {
+      // a beat of the cape: a ring of light below the hero
+      sound.play('swoosh', 0.6, 0.8); sound.play('orb', 0.25, 1.6);
+      for (let i = 0; i < 22; i++) { const a = i / 22 * Math.PI * 2; emit(state.x, state.y + 0.6, state.z, Math.cos(a) * 2.2, -0.6, Math.sin(a) * 2.2, 0.7, 1.4, 1.6, 2.2, 0.05, 0, 0.92); }
+      story.onCue('flap');
     } else if (c === 'jump' || c === 'jump2') {
       sound.play(state.hero ? 'gear' : 'cloth', 0.5, 1.1);
       sound.play('whoosh_s', c === 'jump2' ? 0.45 : 0.25, 0.7);
@@ -1450,7 +1481,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyX') pendingEvents.push('dragon');
   if (e.code === 'Tab') { e.preventDefault(); $('players').classList.toggle('on'); }
   if (e.code === 'KeyN') { sound.setMuted(!sound.muted); toast(sound.muted ? 'Звук выключен' : 'Звук включён'); }
-  if (e.code === 'KeyV' || e.code === 'KeyC') setCamMode(cam.mode + 1);
+  if (e.code === 'KeyV') setCamMode(cam.mode + 1);
   if (/^Digit[1-4]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
   if (e.code === 'KeyR') setWeapon(state.hero, loadout.weapon[state.hero] + 1);
   if (e.code === 'KeyZ' && state.hero === 1) { setArmor(loadout.armor + 1); toast(ARMORS[loadout.armor].name); }
@@ -1489,7 +1520,7 @@ canvas.addEventListener('mousedown', (e) => {
   else if (e.button === 1) { e.preventDefault(); mouseBlock = true; }  // middle: guard
 });
 canvas.addEventListener('mouseup', (e) => { if (e.button === 1) mouseBlock = false; });
-let mouseBlock = false, touchBlock = false;
+let mouseBlock = false, touchBlock = false, touchJump = false;
 // attacks are aimed where the camera looks
 function aimYaw() { return Math.atan2(-Math.sin(cam.yaw), -Math.cos(cam.yaw)); }
 function strike(kind) { if (gameMode === 'play') pendingEvents.push(kind + ':' + aimYaw().toFixed(3)); }
@@ -1542,7 +1573,11 @@ touchBtn('bSpec', () => strike('special'));
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { touchBlock = false; b.classList.remove('down'); });
 }
 touchBtn('bDash', () => pendingEvents.push('dodge'));
-touchBtn('bJump', () => pendingEvents.push('jump'));
+{ // jump: tap to jump / flap, hold to glide
+  const b = $('bJump');
+  b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); pendingEvents.push('jump'); touchJump = true; b.classList.add('down'); });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { touchJump = false; b.classList.remove('down'); });
+}
 touchBtn('bX', () => pendingEvents.push('dragon'));
 touchBtn('bSit', () => pendingEvents.push('sit'));
 touchBtn('bSet', () => toggleSettings());
@@ -1633,7 +1668,7 @@ function startMenu() {
   // compile every shader now (heroes, dragon, FX…) instead of hitching on first use in play
   try { renderer.compile(scene, camera); } catch (e) { /* not critical */ }
 }
-function openMenu() { if (locked()) document.exitPointerLock(); $('pause').classList.remove('on'); gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
+function openMenu() { $('storyLabel').textContent = story.label(); if (locked()) document.exitPointerLock(); $('pause').classList.remove('on'); gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
 function startGame() {
   gameMode = 'play';
   pendingEvents.push('hero:' + choice, 'weapon:' + loadout.weapon[choice]);
@@ -1649,9 +1684,37 @@ function startGame() {
     if (!net.online || net.room !== room || net.nick !== nick) net.connect(nick, room);
   } else if (net.client) net.disconnect();
   updateNetHud();
+  store.set('aw3_story_on', $('storyOn').checked);
+  storyOn = $('storyOn').checked && !$('online').checked;
+  pendingEvents.push('wings:' + story.wings);
   lockPointer();
   sound.start();
 }
+
+// =================================================================== story (offline)
+// the highest ground already loaded within r metres of (cx, cz): [x, y, z]
+function findPeak(cx, cz, r) {
+  let best = null;
+  for (const e of chunks.values()) {
+    if (!e.heights) continue;
+    const x0 = e.cx * CHUNK, z0 = e.cz * CHUNK, N = CHUNK + 1;
+    if (Math.hypot(x0 + 16 - cx, z0 + 16 - cz) > r + 24) continue;
+    for (let j = 0; j < N; j += 2) for (let i = 0; i < N; i += 2) {
+      const y = e.heights[j * N + i], x = x0 + i, z = z0 + j;
+      if ((!best || y > best[1]) && Math.hypot(x - cx, z - cz) < r) best = [x, y, z];
+    }
+  }
+  return best && best[1] > 4 ? best : null;
+}
+const story = new Story({
+  scene, camera, heightAt, peak: findPeak, state: () => state, push: (e) => pendingEvents.push(e), toast, sound, emit, burst,
+  fx: fxBlend, echo: (k) => (k ? buildKnight(0) : buildSamurai()), animate, dragonMode: () => dragonState.mode,
+});
+window.AW.story = story;
+let storyOn = false;
+$('storyOn').checked = store.get('aw3_story_on', true);
+$('storyLabel').textContent = story.label();
+$('storyReset').onclick = () => { story.reset(); $('storyLabel').textContent = story.label(); toast('Сюжет начнётся заново'); };
 
 // =================================================================== loop
 let last = performance.now(), fpsN = 0, fpsT = 0, chunkT = 0;
@@ -1675,7 +1738,7 @@ function frame(nowMs) {
     const others = [];
     for (const [id, r] of remotes) if (r.pos && !r.s.down) others.push(id, r.pos.x, r.pos.y, r.pos.z);
     worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(','),
-      held: (sprint ? 1 : 0) | (block ? 2 : 0), others });
+      held: (sprint ? 1 : 0) | (block ? 2 : 0) | (gameMode === 'play' && (keys.has('Space') || touchJump) ? 4 : 0), others });
     frame.lastStep = now;
     pendingEvents = [];
     inFlight = true;
@@ -1708,7 +1771,10 @@ function frame(nowMs) {
       animate(h, { speed: 0, walk: 0, attackT: sel && t < 0.6 ? t : -1, attackDur: 0.45, attackDir: 1, dash: 0 }, now + i);
     } else {
       h.root.position.set(hx, hy, hz);
-      h.root.rotation.y = state.yaw;
+      // the body turns with a soft ease (snappy while striking, so blows still go where aimed)
+      const ud = h.root.userData, ry = ud.ry ?? state.yaw;
+      ud.ry = ry + Math.atan2(Math.sin(state.yaw - ry), Math.cos(state.yaw - ry)) * (1 - Math.exp(-dt * (state.attackT >= 0 || state.dodgeT >= 0 ? 32 : 13)));
+      h.root.rotation.y = ud.ry;
       // knocked down by the dragon: fall on the back, then get up again
       const downK = state.down ? Math.min(1, (h.root.userData.downT = (h.root.userData.downT || 0) + dt) / 0.5) : 0;
       if (!state.down) h.root.userData.downT = 0;
@@ -1817,11 +1883,15 @@ function frame(nowMs) {
   $('stbar').style.width = (state.stamina ?? 100) + '%';
   $('enbar').style.width = (state.energy ?? 100) + '%';
   $('en').classList.toggle('low', (state.energy ?? 100) < 25);
+  updateGrassClear();
   if (state.fireY > -900) { myFire.place(state.fireX, state.fireY, state.fireZ); myFire.update(dt, now, state.energy ?? 100); }
   updateCrystals(now);
   $('hp').classList.toggle('low', (state.hp ?? 100) < 35);
   if (gameMode === 'play') net.sendState(dt, packState());
   updateRemotes(dt, now);
+  story.setEnabled(storyOn && gameMode === 'play');
+  story.update(dt, now);
+  if (gameMode !== 'play') $('qArrow').style.display = 'none';
   updatePetals(hh.x, hh.z, dt);
   updateParticles(dt);
   updateFireflies(now, hh.x, hh.z, dt);

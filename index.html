@@ -123,6 +123,25 @@
   #map.on { display: flex; }
   #map div { border: 1px solid var(--line); background: rgba(3, 8, 9, .8); padding: 10px; }
   #mapc { width: min(70vw, 60vh); height: min(70vw, 60vh); image-rendering: pixelated; display: block; }
+  #quest { display: none; margin-top: 10px; max-width: min(330px, 70vw); padding: 7px 10px; border-left: 2px solid #ffd58a; background: rgba(4,10,10,.45); }
+  #quest.on { display: block; }
+  #quest b { display: block; font-size: 10px; letter-spacing: .25em; color: #ffd58a; font-weight: 600; }
+  #quest span { display: block; margin-top: 3px; color: #e6f3ec; font-size: 12px; line-height: 1.35; }
+  #quest i { display: block; margin-top: 3px; font-style: normal; color: #9fe8c8; font-size: 11px; }
+  #qArrow { position: absolute; display: none; transform: translate(-50%, -50%); text-align: center; color: #ffd58a; text-shadow: 0 0 8px rgba(255,190,90,.8), 0 0 3px #000; }
+  #qArrow b { display: inline-block; font-size: 18px; transition: transform .1s; }
+  #qArrow small { display: block; font-size: 10px; color: #f4e6c8; letter-spacing: .1em; }
+  #say { position: fixed; left: 50%; bottom: 15%; transform: translateX(-50%); z-index: 7; max-width: min(680px, 88vw); text-align: center; font-size: 15px; line-height: 1.5; color: #f6ead2;
+    text-shadow: 0 0 10px #000, 0 0 3px #000; opacity: 0; transition: opacity .8s; pointer-events: none; font-style: italic; }
+  #say.on { opacity: 1; }
+  #chapter { position: fixed; left: 0; right: 0; top: 30%; z-index: 7; text-align: center; opacity: 0; pointer-events: none; color: #ffe6b0; text-shadow: 0 0 18px rgba(255,180,80,.6), 0 0 4px #000; }
+  #chapter small { display: block; font-size: 12px; letter-spacing: .6em; color: #d7c49a; }
+  #chapter b { display: block; margin-top: 8px; font-size: clamp(26px, 5vw, 46px); letter-spacing: .35em; font-weight: 600; }
+  #chapter.on { animation: chap 5s ease forwards; }
+  @keyframes chap { 0% { opacity: 0; transform: translateY(8px); } 15% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; } }
+  .slab { flex: 1; color: #ffd58a; font-weight: 400; font-size: 12px; }
+  body.touch #quest { max-width: 52vw; font-size: 11px; }
+  body.touch #say { bottom: 34%; font-size: 13px; }
   #toast { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 7; font-size: 14px; letter-spacing: .3em;
     color: #fff; text-shadow: 0 0 10px #8fe0be; opacity: 0; transition: opacity .25s; pointer-events: none; }
   #toast.on { opacity: 1; }
@@ -172,6 +191,7 @@
       <div class="row"><span>ОРУЖИЕ</span><button id="wPrev">‹</button><b id="wName">Катана</b><button id="wNext">›</button></div>
       <div class="row"><span>ВРЕМЯ</span><button id="dNight" class="tog">☾ Ночь</button><button id="dDay" class="tog">☀ День</button></div>
       <div class="row"><span>ОНЛАЙН</span><input id="online" type="checkbox"><input id="nick" maxlength="16" placeholder="ваше имя"><input id="room" maxlength="24" placeholder="комната"></div>
+      <div class="row"><span>СЮЖЕТ</span><input id="storyOn" type="checkbox" checked><b id="storyLabel" class="slab">Глава I</b><button id="storyReset" title="начать сюжет заново">↺</button></div>
       <div class="row" id="aRow"><span>ДОСПЕХИ</span><button id="aPrev">‹</button><b id="aName">Королевские латы</b><button id="aNext">›</button></div>
     </div>
     <div class="keys" id="onlineNote">все в одной комнате видят друг друга · Tab — список игроков</div>
@@ -185,10 +205,13 @@
   <div class="tl"><b id="heroName">САМУРАЙ</b> · <span id="coords"></span> · <span id="net"></span>
     <div id="hp"><i id="hpbar"></i></div>
     <div id="st" class="bar"><i id="stbar"></i></div>
-    <div id="en" class="bar" title="костёр"><i id="enbar"></i></div></div>
+    <div id="en" class="bar" title="костёр"><i id="enbar"></i></div>
+    <div id="quest"><b id="qTitle"></b><span id="qText"></span><i id="qProg"></i></div></div>
+  <div id="qArrow"><b>➤</b><small></small></div>
   <div id="fps"></div>
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
 Shift — бег (×2)             Пробел — прыжок, Shift+Пробел — прыжок ×2
+Пробел в воздухе — взмах плаща, удерживать — парить (нужен крылатый свет)
 ПКМ / J — быстрый удар (3 подряд — комбо)   ЛКМ / U — тяжёлый удар
 E — особый приём оружия   Q / колёсико (держать) — блок   K — перекат   C — сесть / встать
 V — вид камеры   колесо — зум   X — дракон (атакует только вызвавшего)
@@ -210,6 +233,8 @@ G — качество   O — настройки графики   F — экр�
   </div>
 </div>
 <pre id="prof"></pre>
+<div id="say"></div>
+<div id="chapter"><small></small><b></b></div>
 <div id="tags"></div>
 <div id="feed"></div>
 <div id="players"></div>
@@ -245,6 +270,6 @@ G — качество   O — настройки графики   F — экр�
   <div id="err"></div>
 </div>
 <script src="js/vendor/photon-realtime.js?v=260"></script>
-<script type="module" src="js/main.js?v=280"></script>
+<script type="module" src="js/main.js?v=290"></script>
 </body>
 </html>

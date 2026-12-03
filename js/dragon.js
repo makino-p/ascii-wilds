@@ -206,6 +206,9 @@ export class Dragon {
     this.target.copy(p);
     // smooth the network-rate positions
     this.pos.lerp(this.target, Math.min(1, dt * 8));
+    // never below the terrain: the head keeps clear of the ground (also for network clones)
+    const RAD = 1.1 * SCALE;
+    if (groundAt) { const g = groundAt(this.pos.x, this.pos.z); if (g !== null && this.pos.y < Math.max(g, 0) + RAD + 0.4) this.pos.y = Math.max(g, 0) + RAD + 0.4; }
     this.vel.lerp(v, Math.min(1, dt * 4));
     if (!this.path.length || this.path[0].distanceTo(this.pos) > 0.15) {
       this.path.unshift(this.pos.clone());
@@ -214,7 +217,15 @@ export class Dragon {
     // head orientation along the velocity
     const fwd = this.vel.lengthSq() > 0.01 ? this.vel.clone().normalize() : new THREE.Vector3(0, 0, 1);
     this.head.position.copy(this.pos);
-    this.head.lookAt(this.pos.clone().add(fwd));
+    // the head turns smoothly towards the flight direction instead of snapping
+    if (!this._q) { this.head.lookAt(this.pos.clone().add(fwd)); this._q = this.head.quaternion.clone(); }
+    else {
+      this._m = this._m || new THREE.Matrix4();
+      this._m.lookAt(this.pos.clone().add(fwd), this.pos, this._up);
+      const tq = new THREE.Quaternion().setFromRotationMatrix(this._m);
+      this._q.slerp(tq, 1 - Math.exp(-dt * 5));
+      this.head.quaternion.copy(this._q);
+    }
     // body follows the head's trail; a travelling wave makes it slither
     let idx = 0, acc = 0;
     let prev = this.pos.clone();
@@ -235,6 +246,12 @@ export class Dragon {
       const side = new THREE.Vector3().crossVectors(fwd, this._up).normalize();
       const w = Math.sin(time * 2.2 - i * 0.32) * 0.7 * Math.min(1, i / 6);
       pt.addScaledVector(side, w).addScaledVector(this._up, Math.cos(time * 1.7 - i * 0.27) * 0.45 * Math.min(1, i / 6));
+      // each body segment stays above the ground too (smoothly lifted, never clipped through)
+      if (groundAt) {
+        const g = groundAt(pt.x, pt.z);
+        const minY = (g === null ? -1e9 : Math.max(g, 0)) + RAD * (1 - i / SEGS * 0.55);
+        if (pt.y < minY) pt.y = minY;
+      }
       const s = this.segs[i];
       s.position.copy(pt);
       s.lookAt(prev);

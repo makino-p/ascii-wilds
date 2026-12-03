@@ -70,7 +70,7 @@ export class Campfire {
     return { x: (Math.random() - 0.5) * 0.3, y: 0.15, z: (Math.random() - 0.5) * 0.3, vx: (Math.random() - 0.5) * 0.3, vy: 0.6 + Math.random() * 1.2, vz: (Math.random() - 0.5) * 0.3, life: 1 + Math.random() * 1.2, age: age * 2 };
   }
 
-  place(x, y, z) { this.root.position.set(x, y, z); this.root.visible = true; }
+  place(x, y, z) { this.root.position.set(x, y, z); this.root.visible = true; this.placed = true; }
 
   update(dt, t, energy) {
     this.energy = energy;

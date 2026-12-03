@@ -497,8 +497,44 @@ export function equip(R, idx) {
 const lerp = (a, b, t) => a + (b - a) * t;
 const ease = (t) => t * t * (3 - 2 * t);
 
+// ---- "plasticity": the pose below is computed fresh every frame; settle() then removes every
+// jump between states (sit -> stand, guard -> run, landing, glide …) by letting the visible pose
+// travel to the new one with a soft exponential ease, while continuous motion (walk cycle, swings)
+// passes through without lag.
+const JOINTS = ['hips', 'torso', 'head', 'lHip', 'rHip', 'lKnee', 'rKnee', 'lSh', 'lEl', 'rSh', 'rEl', 'rHand'];
+const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+function settle(R, s, dt) {
+  if (!R._sm) {
+    R._sm = {}; R._tp = {};
+    for (const j of JOINTS) if (R[j]) { R._sm[j] = R[j].rotation.toArray().slice(0, 3); R._tp[j] = R._sm[j].slice(); }
+    R._hy = [R.hips.position.y, R.hips.position.y];
+    return;
+  }
+  const fast = s.attackT >= 0 || (s.dodgeT >= 0 && s.dodgeT < 0.45) || s.stun || (s.hurtT ?? 9) < 0.3;
+  const k = 1 - Math.exp(-dt * (fast ? 30 : 10));
+  const kHead = 1 - Math.exp(-dt * (fast ? 30 : 6));        // the head lags a little behind the body
+  const thr = 0.05 + 10 * dt;                                 // larger per-frame changes are treated as a cut
+  for (const j of JOINTS) {
+    const o = R[j]; if (!o) continue;
+    const m = R._sm[j], tp = R._tp[j], r = o.rotation, t = [r.x, r.y, r.z], kk = j === 'head' ? kHead : k;
+    for (let a = 0; a < 3; a++) {
+      const d = t[a] - tp[a];
+      if (Math.abs(d) < thr) m[a] += d;                       // follow smooth motion exactly
+      m[a] += (t[a] - m[a]) * kk;                             // ease out of any cut
+      tp[a] = t[a];
+    }
+    r.set(m[0], m[1], m[2]);
+  }
+  const hy = R.hips.position.y, d = hy - R._hy[1];
+  if (Math.abs(d) < thr * 0.3) R._hy[0] += d;
+  R._hy[0] += (hy - R._hy[0]) * k; R._hy[1] = hy;
+  R.hips.position.y = R._hy[0];
+}
+
 export function animate(R, s, time) {
   // s: { speed, walk, attackT, attackDur, attackDir, dash, depth }
+  const dt = Math.min(0.1, Math.max(0.001, time - (R._time ?? time - 0.016)));
+  R._time = time;
   const moving = Math.min(1, s.speed / 2.4);
   const run = Math.max(0, Math.min(1, (s.speed - 3.2) / 2.2));      // sprinting (Shift)
   const ph = s.walk * Math.PI;
@@ -650,9 +686,49 @@ export function animate(R, s, time) {
     R.lKnee.rotation.x = 0.8; R.rKnee.rotation.x = 0.3;
     R.lSh.rotation.x = 0.9; R.rSh.rotation.x = 1.0;
   }
-  if (R.cape) {
-    const flow = 0.15 + moving * 0.35 + (s.dash ? 0.6 : 0);
-    R.cape.forEach((c, i) => { c.rotation.x = flow * (i === 0 ? 1 : 0.35) + Math.sin(time * 3 + i) * 0.06; });
+  // gliding with the cape open: arms spread like wings, body stretched out
+  if (s.glide && s.air) {
+    const fl = Math.sin(time * 2.2) * 0.06;
+    R.torso.rotation.set(0.55, 0, 0);
+    R.head.rotation.set(-0.45, 0, 0);
+    R.lSh.rotation.set(-0.15, 0, 1.35 + fl); R.rSh.rotation.set(-0.15, 0, -1.35 - fl);
+    R.lEl.rotation.set(-0.15, 0, 0); R.rEl.rotation.set(-0.15, 0, 0);
+    R.lHip.rotation.set(0.35, 0, 0.08); R.rHip.rotation.set(0.25, 0, -0.08);
+    R.lKnee.rotation.x = 0.35; R.rKnee.rotation.x = 0.2;
   }
-  if (R.plume) R.plume.rotation.x = -0.1 - moving * 0.25 + Math.sin(time * 4) * 0.05;
+  // secondary motion: lean into turns, tip forward when speeding up, back when braking
+  const yaw = R.root.rotation.y;
+  const yawRate = R._yaw === undefined ? 0 : wrapA(yaw - R._yaw) / dt;
+  R._yaw = yaw;
+  R._turn = (R._turn || 0) + (Math.max(-6, Math.min(6, yawRate)) - (R._turn || 0)) * (1 - Math.exp(-dt * 6));
+  const acc = R._sp === undefined ? 0 : (s.speed - R._sp) / dt;
+  R._sp = s.speed;
+  R._acc = (R._acc || 0) + (Math.max(-20, Math.min(20, acc)) - (R._acc || 0)) * (1 - Math.exp(-dt * 5));
+  if (!s.sit && !s.down && !(s.dodgeT >= 0 && s.dodgeT < 0.45)) {
+    const lean = -R._turn * 0.045 * Math.max(0.3, moving);
+    R.torso.rotation.z += lean;
+    R.hips.rotation.z = lean * 0.5;
+    R.head.rotation.z -= lean * 0.6;                         // head stays level-ish
+    R.torso.rotation.x += Math.max(-0.14, Math.min(0.18, R._acc * 0.022));
+  } else R.hips.rotation.z = 0;
+  settle(R, s, dt);
+  // cape / plume: damped springs driven by speed, falling and turning (follow-through)
+  if (R.cape) {
+    const target = 0.15 + moving * 0.35 + (s.dash ? 0.6 : 0) + (s.air ? Math.max(-0.3, Math.min(0.9, -(s.vy || 0) * 0.12)) : 0) + (s.glide ? 0.8 : 0);
+    R._capeV = R._capeV || 0; R._cape = R._cape ?? target;
+    R._capeV += ((target - R._cape) * 60 - R._capeV * 9) * dt;
+    R._cape += R._capeV * dt;
+    const side = Math.max(-0.4, Math.min(0.4, R._turn * 0.08));
+    R.cape.forEach((c, i) => {
+      c.rotation.x = R._cape * (i === 0 ? 1 : 0.35) + Math.sin(time * 3 + i) * 0.06;
+      c.rotation.z = side * (i === 0 ? 1 : 0.5);
+    });
+  }
+  if (R.plume) {
+    const tgt = -0.1 - moving * 0.25;
+    R._plV = R._plV || 0; R._pl = R._pl ?? tgt;
+    R._plV += ((tgt - R._pl) * 90 - R._plV * 7) * dt;
+    R._pl += R._plV * dt;
+    R.plume.rotation.x = R._pl + Math.sin(time * 4) * 0.05;
+  }
 }
