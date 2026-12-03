@@ -15,12 +15,22 @@ from .combat import MOVES, BLOCK, TWO_HANDED, STAMINA_MAX, DODGE_COST, KIND_CODE
 HEROES = {
     0: {"name": "samurai", "speed": 2.9, "dash": 15.0, "attack": 0.34, "reach": 2.6, "jump": 5.2},
     1: {"name": "knight", "speed": 2.6, "dash": 12.5, "attack": 0.46, "reach": 3.0, "jump": 4.7},
+    2: {"name": "ninja", "speed": 3.15, "dash": 17.0, "attack": 0.3, "reach": 2.4, "jump": 5.8},
+    3: {"name": "monk", "speed": 2.95, "dash": 15.0, "attack": 0.32, "reach": 2.6, "jump": 5.5},
+    4: {"name": "viking", "speed": 2.55, "dash": 12.0, "attack": 0.48, "reach": 3.0, "jump": 4.6},
+    5: {"name": "shaman", "speed": 2.8, "dash": 14.0, "attack": 0.38, "reach": 2.8, "jump": 5.0},
+    6: {"name": "corsair", "speed": 2.85, "dash": 14.5, "attack": 0.34, "reach": 2.6, "jump": 5.1},
 }
 SPRINT = 2.0          # Shift: run twice as fast / jump twice as high
 # per weapon: attack duration multiplier, reach (m), move speed multiplier
 WEAPONS = {
     0: [(1.0, 2.5, 1.0), (1.3, 3.2, 0.95), (1.25, 3.6, 0.95), (0.8, 2.3, 1.05)],   # katana, nodachi, naginata, dual
     1: [(1.0, 2.8, 1.0), (1.2, 2.9, 0.95), (1.45, 2.6, 0.88), (1.3, 3.8, 0.92)],   # sword, axe, hammer, halberd
+    2: [(0.9, 2.3, 1.05), (0.75, 2.0, 1.08), (1.15, 3.8, 0.98)],                   # ninjato, tanto, kusarigama
+    3: [(1.0, 3.4, 1.02), (0.7, 1.8, 1.08), (1.25, 3.3, 0.95)],                    # bo, fists, ringed staff
+    4: [(1.15, 2.7, 0.95), (1.0, 2.8, 0.97), (1.5, 3.4, 0.88)],                    # axe+shield, sword+shield, dane axe
+    5: [(1.1, 3.5, 0.98), (0.8, 2.1, 1.05), (0.85, 2.3, 1.03)],                    # spirit staff, bone knife, hatchets
+    6: [(0.95, 2.5, 1.02), (1.1, 2.6, 0.98), (0.85, 2.4, 1.04)],                   # sabre, cutlass, two sabres
 }
 
 
@@ -31,6 +41,7 @@ class Game:
         self.heights = {}
         self.hero = 0
         self.weapon = 0
+        self.ice = False
         self.x, self.z = self._spawn()
         self.y = self.height(self.x, self.z)
         self.vx = self.vz = 0.0
@@ -150,6 +161,11 @@ class Game:
         self.heights.pop((int(cx), int(cz)), None)
 
     def height(self, x, z):
+        """Walkable height: in winter lakes and rivers freeze, so water counts as ground at 0."""
+        h = self._height(x, z)
+        return 0.0 if self.ice and h < 0.0 else h
+
+    def _height(self, x, z):
         """Bilinear terrain height from cached chunk grids (fast path)."""
         cx, cz = int(math.floor(x / CHUNK)), int(math.floor(z / CHUNK))
         H = self.heights.get((cx, cz))
@@ -203,10 +219,13 @@ class Game:
                 continue          # a malformed network event must never break the game
             try:
                 if e.startswith("hero:"):
-                    self.hero = int(e[5:]) % 2
+                    self.hero = int(e[5:]) % len(HEROES)
                     h = HEROES[self.hero]
+                    self.weapon %= len(WEAPONS[self.hero])
                 elif e.startswith("weapon:"):
-                    self.weapon = int(e[7:]) % 4
+                    self.weapon = int(e[7:]) % len(WEAPONS[self.hero])
+                elif e.startswith("ice:"):
+                    self.ice = e[4:] == "1"
                 elif e.startswith("notrees:"):
                     self.no_trees = e[8:] == "1"
                 elif e == "dragon":

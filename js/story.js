@@ -10,6 +10,8 @@
 // Every target is placed around the player's first campfire, on dry land, using the real terrain.
 import * as THREE from 'three';
 
+const _f = new THREE.Vector3();
+
 const CHAPTERS = [
   {
     title: 'Пробуждение', sub: 'Глава I',
@@ -106,6 +108,41 @@ export class Story {
     this.beamGeo = new THREE.CylinderGeometry(0.035, 0.09, 70, 6, 1, true).translate(0, 35, 0);
     this.orbGeo = new THREE.IcosahedronGeometry(0.16, 1);
     this.starGeo = new THREE.OctahedronGeometry(0.28, 0);
+    // guiding chevrons that slide along the ground from the hero toward the goal
+    const sh = new THREE.Shape();
+    sh.moveTo(-0.55, -0.15); sh.lineTo(0, 0.35); sh.lineTo(0.55, -0.15); sh.lineTo(0.55, -0.42); sh.lineTo(0, 0.06); sh.lineTo(-0.55, -0.42); sh.lineTo(-0.55, -0.15);
+    const geo = new THREE.ShapeGeometry(sh).rotateX(-Math.PI / 2);     // flat, pointing to -z … turned below
+    geo.rotateY(Math.PI);                                               // … so +z is "forward"
+    this.guide = [];
+    for (let i = 0; i < 6; i++) {
+      const m = this.api.fx(new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.45, 0.55), opacity: 0, side: THREE.DoubleSide, depthTest: false }));
+      const c = new THREE.Mesh(geo, m);
+      c.layers.set(1); c.visible = false; c.frustumCulled = false; c.renderOrder = 5;     // drawn over the grass
+      this.api.scene.add(c);
+      this.guide.push(c);
+    }
+  }
+
+  // chevrons on the ground: fade in near the hero, out toward the far end, sliding forward
+  _guide(st, tg, d) {
+    const show = this.enabled && tg && d > 4.5 && !st.sit;
+    const t = performance.now() / 1000, gap = 1.7, n = this.guide.length;
+    const dx = (tg ? tg.x - st.x : 0) / (d || 1), dz = (tg ? tg.z - st.z : 0) / (d || 1);
+    const yaw = Math.atan2(dx, dz), shift = (t * 1.6) % gap;
+    for (let i = 0; i < n; i++) {
+      const c = this.guide[i];
+      c.visible = !!show;
+      if (!show) continue;
+      const r = 1.6 + i * gap + shift;
+      const lim = Math.min(d - 1.5, 1.6 + n * gap);
+      const x = st.x + dx * r, z = st.z + dz * r;
+      const y = Math.max(this.api.heightAt(x, z) ?? st.y, -0.3);
+      c.position.set(x, y + 0.3, z);
+      c.rotation.set(0, yaw, 0);
+      const k = Math.min(1, (r - 1.6) / 1.2) * Math.max(0, Math.min(1, (lim - r) / 2.5));
+      c.material.opacity = 0.75 * k;
+      c.scale.setScalar(0.62 + 0.18 * Math.sin(t * 5 - i));
+    }
   }
 
   get chapter() { return CHAPTERS[Math.min(this.s.ch, CHAPTERS.length - 1)]; }
@@ -117,7 +154,7 @@ export class Story {
     if (on === this.enabled) return;
     this.enabled = on;
     $('quest').classList.toggle('on', on);
-    if (!on) { this._clear(); $('qArrow').style.display = 'none'; $('say').classList.remove('on'); return; }
+    if (!on) { this._clear(); $('qArrow').style.display = 'none'; $('say').classList.remove('on'); for (const c of this.guide) c.visible = false; return; }
     this.api.push('wings:' + this.s.wings);
     this.built = false;
     if (this.s.ch === 0 && this.s.step === 0 && !this.s.started) { this.s.started = true; save(this.s); this._chapterCard(); }
@@ -225,7 +262,7 @@ export class Story {
       }
     } else if (st.type === 'echo') {
       const o = add({ kind: 'echo', root: new THREE.Group(), phase: 'wait', got: 0, pos: this._spot(ang(), dist(st.dist)) });
-      o.rig = this.api.echo(this.s.step % 2);
+      o.rig = this.api.echo(this.s.step);
       o.rig.root.traverse((m) => { if (m.isMesh) m.material = this.echoMat; });
       o.root.add(o.rig.root);
       this._beam(o);
@@ -507,8 +544,18 @@ export class Story {
     // pointer to the current goal
     const ar = $('qArrow');
     const tg = this.target;
-    if (!tg || this.titleT > 0) { ar.style.display = 'none'; return; }
+    const dir = $('qDir');
+    const dd = tg ? Math.hypot(st.x - tg.x, st.z - tg.z) : 0;
+    this._guide(st, this.titleT > 0 ? null : tg, dd);
+    if (!tg || this.titleT > 0) { ar.style.display = 'none'; dir.classList.add('off'); return; }
     const cam = this.api.camera;
+    // compass arrow under the hint: where the goal is relative to the view direction
+    cam.getWorldDirection(_f);
+    const fl = Math.hypot(_f.x, _f.z) || 1, fx = _f.x / fl, fz = _f.z / fl;
+    const gx = tg.x - st.x, gz = tg.z - st.z;
+    const ang = Math.atan2(gx * -fz + gz * fx, gx * fx + gz * fz);
+    dir.classList.toggle('off', dd < 3);
+    dir.style.transform = `rotate(${ang}rad)`;
     const v = new THREE.Vector3(tg.x, (tg.y ?? st.y) + 2.2, tg.z).project(cam);
     const behind = v.z > 1;
     let x = v.x, y = v.y;
@@ -521,11 +568,11 @@ export class Story {
     const icon = ar.querySelector('b');
     if (onScreen) {
       icon.textContent = '◆'; icon.style.transform = '';
-      ar.style.left = ((x * 0.5 + 0.5) * W) + 'px'; ar.style.top = ((-y * 0.5 + 0.5) * H) + 'px';
+      ar.style.left = ((x * 0.5 + 0.5) * W) + 'px'; ar.style.top = Math.max(120, (-y * 0.5 + 0.5) * H) + 'px';
     } else {
       const m = Math.max(Math.abs(x) / 0.9, Math.abs(y) / 0.82) || 1;
       x /= m; y /= m;
-      ar.style.left = ((x * 0.5 + 0.5) * W) + 'px'; ar.style.top = ((-y * 0.5 + 0.5) * H) + 'px';
+      ar.style.left = ((x * 0.5 + 0.5) * W) + 'px'; ar.style.top = Math.max(130, (-y * 0.5 + 0.5) * H) + 'px';
       icon.textContent = '➤'; icon.style.transform = `rotate(${Math.atan2(-y, x)}rad)`;
     }
   }

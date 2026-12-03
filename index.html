@@ -42,7 +42,14 @@
   .card h3 { margin: 0 0 6px; font-size: 16px; letter-spacing: .2em; }
   .card p { margin: 0; color: #8aa69c; font-size: 12px; line-height: 1.5; }
   .card.sel { border-color: #ff5a60; box-shadow: 0 0 18px rgba(255, 80, 90, .35), inset 0 0 12px rgba(255, 80, 90, .12); background: rgba(14, 8, 10, .7); }
-  .card:nth-child(2).sel { border-color: #ffc95a; box-shadow: 0 0 18px rgba(255, 200, 90, .35), inset 0 0 12px rgba(255, 200, 90, .12); }
+  .stage { flex: 1; width: min(760px, 100%); display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; min-height: 0; padding-bottom: 6px; }
+  #heroCard { flex: 1; text-align: center; cursor: pointer; text-shadow: 0 0 8px #000, 0 0 3px #000; }
+  #heroCard h3 { margin: 0; font-size: 20px; letter-spacing: .35em; }
+  #heroCard p { margin: 3px 0 0; color: #b8d4ca; font-size: 12px; }
+  .stage .arr { align-self: center; height: 64px; width: 46px; background: rgba(4, 10, 12, .62); color: #cfeee2; border: 1px solid var(--line); font: 700 24px inherit; font-family: inherit; cursor: pointer; }
+  .stage .arr:hover { background: rgba(143, 224, 190, .15); }
+  #hDots { display: flex; gap: 6px; justify-content: center; margin-top: 8px; }
+  #hDots i { width: 7px; height: 7px; border-radius: 50%; background: #2a3a36; display: block; }
   .loadout { width: min(760px, 100%); display: flex; gap: 14px; margin-top: 10px; flex-wrap: wrap; }
   .row { flex: 1; min-width: 260px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--line);
     background: rgba(4, 10, 12, .62); padding: 6px 10px; font-size: 12px; }
@@ -52,6 +59,9 @@
     font: 700 16px inherit; font-family: inherit; cursor: pointer; }
   .row button:hover { background: rgba(143, 224, 190, .15); }
   .row button.tog { flex: 1; width: auto; font-size: 12px; letter-spacing: .1em; }
+  #saveInfo { font-size: 10px; font-weight: 400; letter-spacing: 0; color: #a9cfc1; }
+  #seasonRow button.tog { font-size: 11px; letter-spacing: 0; padding: 0 2px; min-width: 0; }
+  #seasonRow .sep { width: 4px; }
   .row button.tog.sel { background: rgba(143, 224, 190, .22); border-color: #8fe0be; }
   #pause { position: fixed; inset: 0; z-index: 9; display: none; align-items: center; justify-content: center; flex-direction: column; gap: 10px;
     background: rgba(2, 5, 7, .55); cursor: pointer; font-size: 14px; letter-spacing: .25em; color: #cfeee2; text-align: center; }
@@ -80,7 +90,7 @@
     background: radial-gradient(ellipse at center, rgba(255,40,20,0) 45%, rgba(255,40,20,.55) 100%); }
   #hurt.on { animation: hurtFlash .6s ease-out; }
   @keyframes hurtFlash { from { opacity: 1; } to { opacity: 0; } }
-  #parry { position: fixed; left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 6;
+  #parry { position: fixed; left: 50%; top: 25%; transform: translateX(-50%); z-index: 6;
     font-size: 12px; letter-spacing: .3em; color: #ffd08a; text-shadow: 0 0 10px rgba(255,150,60,.8); display: none; pointer-events: none; }
   #parry.on { display: block; }
   .row input[type=text], .row input:not([type]) { flex: 1; min-width: 0; background: rgba(0,0,0,.35); border: 1px solid var(--line);
@@ -123,8 +133,13 @@
   #map.on { display: flex; }
   #map div { border: 1px solid var(--line); background: rgba(3, 8, 9, .8); padding: 10px; }
   #mapc { width: min(70vw, 60vh); height: min(70vw, 60vh); image-rendering: pixelated; display: block; }
-  #quest { display: none; margin-top: 10px; max-width: min(330px, 70vw); padding: 7px 10px; border-left: 2px solid #ffd58a; background: rgba(4,10,10,.45); }
+  #quest { display: none; position: absolute; left: 50%; top: max(10px, env(safe-area-inset-top)); transform: translateX(-50%); text-align: center;
+    width: max-content; max-width: min(440px, 64vw); padding: 7px 16px 8px; border-top: 2px solid #ffd58a; border-bottom: 1px solid rgba(255,213,138,.25);
+    background: linear-gradient(180deg, rgba(4,10,10,.62), rgba(4,10,10,.3)); text-shadow: 0 0 6px #000; }
   #quest.on { display: block; }
+  #qDir { display: block; margin: 4px auto 0; width: 34px; height: 34px; line-height: 34px; font-style: normal; font-size: 26px; color: #ffd58a;
+    text-shadow: 0 0 10px rgba(255,190,90,.9), 0 0 3px #000; transition: transform .12s linear; }
+  #qDir.off { visibility: hidden; }
   #quest b { display: block; font-size: 10px; letter-spacing: .25em; color: #ffd58a; font-weight: 600; }
   #quest span { display: block; margin-top: 3px; color: #e6f3ec; font-size: 12px; line-height: 1.35; }
   #quest i { display: block; margin-top: 3px; font-style: normal; color: #9fe8c8; font-size: 11px; }
@@ -140,7 +155,8 @@
   #chapter.on { animation: chap 5s ease forwards; }
   @keyframes chap { 0% { opacity: 0; transform: translateY(8px); } 15% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; } }
   .slab { flex: 1; color: #ffd58a; font-weight: 400; font-size: 12px; }
-  body.touch #quest { max-width: 52vw; font-size: 11px; }
+  body.touch #quest { max-width: 56vw; font-size: 11px; padding: 5px 10px 6px; }
+  body.touch #qDir { width: 26px; height: 26px; line-height: 26px; font-size: 20px; }
   body.touch #say { bottom: 34%; font-size: 13px; }
   #toast { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 7; font-size: 14px; letter-spacing: .3em;
     color: #fff; text-shadow: 0 0 10px #8fe0be; opacity: 0; transition: opacity .25s; pointer-events: none; }
@@ -167,7 +183,17 @@
     border: 1px solid rgba(140, 220, 190, .35); display: none; }
   #stick i { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
     border-radius: 50%; background: rgba(140, 220, 190, .35); }
-  @media (max-width: 560px) { .cards { flex-direction: column; gap: 8px; } .card { padding: 10px 12px; } }
+  @media (max-width: 560px) {
+    .loadout { gap: 5px; margin-top: 4px; }
+    .row { min-width: 100%; padding: 3px 8px; }
+    .row button { height: 24px; }
+    #onlineNote, #menu .keys:last-child { display: none; }
+    #play { margin-top: 8px; padding: 10px; }
+    button.link { margin-top: 2px; }
+    #heroCard h3 { font-size: 16px; }
+    #heroCard p { font-size: 11px; }
+    .stage .arr { width: 38px; height: 54px; }
+  }
 </style>
 </head>
 <body>
@@ -182,22 +208,24 @@
 /_/  |_/____/\____/___/___/     |__/|__/___/_____/_____//____/</pre>
     <div class="sub">ОТКРЫТЫЙ МИР ИЗ СИМВОЛОВ</div>
   </div>
+  <div class="stage">
+    <button id="hPrev" class="arr">‹</button>
+    <div id="heroCard"><h3 id="hName">САМУРАЙ</h3><p id="hDesc"></p><div id="hDots"></div></div>
+    <button id="hNext" class="arr">›</button>
+  </div>
   <div style="width:100%;display:flex;flex-direction:column;align-items:center">
-    <div class="cards">
-      <div class="card"><h3>САМУРАЙ</h3><p>Соломенная шляпа-каса, кимоно и катана. Быстрые удары, длинный рывок.</p></div>
-      <div class="card"><h3>РЫЦАРЬ</h3><p>Латы, шлем с плюмажем, щит и длинный меч. Широкий тяжёлый удар.</p></div>
-    </div>
     <div class="loadout">
       <div class="row"><span>ОРУЖИЕ</span><button id="wPrev">‹</button><b id="wName">Катана</b><button id="wNext">›</button></div>
-      <div class="row"><span>ВРЕМЯ</span><button id="dNight" class="tog">☾ Ночь</button><button id="dDay" class="tog">☀ День</button></div>
+      <div class="row" id="aRow"><span>ОБЛИК</span><button id="aPrev">‹</button><b id="aName">Ронин</b><button id="aNext">›</button></div>
       <div class="row"><span>ОНЛАЙН</span><input id="online" type="checkbox"><input id="nick" maxlength="16" placeholder="ваше имя"><input id="room" maxlength="24" placeholder="комната"></div>
       <div class="row"><span>СЮЖЕТ</span><input id="storyOn" type="checkbox" checked><b id="storyLabel" class="slab">Глава I</b><button id="storyReset" title="начать сюжет заново">↺</button></div>
-      <div class="row" id="aRow"><span>ДОСПЕХИ</span><button id="aPrev">‹</button><b id="aName">Королевские латы</b><button id="aNext">›</button></div>
+      <div class="row" id="seasonRow"><span>МИР</span><button id="dNight" class="tog" title="ночь">☾</button><button id="dDay" class="tog" title="день">☀</button><i class="sep"></i></div>
+      <div class="row" id="saveRow"><span>ПРОФИЛЬ</span><b id="saveInfo" class="slab"></b><button id="saveExp" title="скопировать код сохранения (перенос на другое устройство)">⇪</button><button id="saveImp" title="вставить код сохранения">⇩</button></div>
     </div>
     <div class="keys" id="onlineNote">все в одной комнате видят друг друга · Tab — список игроков</div>
     <button id="play">НАЧАТЬ</button>
     <button id="openSettings" class="link">⚙ настройки графики</button>
-    <div class="keys">← → герой · ↑ оружие · ↓ доспехи · Enter — начать</div>
+    <div class="keys">← → герой · ↑ оружие · ↓ облик · Enter — начать</div>
   </div>
 </div>
 
@@ -206,7 +234,8 @@
     <div id="hp"><i id="hpbar"></i></div>
     <div id="st" class="bar"><i id="stbar"></i></div>
     <div id="en" class="bar" title="костёр"><i id="enbar"></i></div>
-    <div id="quest"><b id="qTitle"></b><span id="qText"></span><i id="qProg"></i></div></div>
+  </div>
+  <div id="quest"><b id="qTitle"></b><span id="qText"></span><i id="qProg"></i><em id="qDir">▲</em></div>
   <div id="qArrow"><b>➤</b><small></small></div>
   <div id="fps"></div>
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
@@ -215,7 +244,7 @@ Shift — бег (×2)             Пробел — прыжок, Shift+Проб
 ПКМ / J — быстрый удар (3 подряд — комбо)   ЛКМ / U — тяжёлый удар
 E — особый приём оружия   Q / колёсико (держать) — блок   K — перекат   C — сесть / встать
 V — вид камеры   колесо — зум   X — дракон (атакует только вызвавшего)
-1–4 или R — оружие          Z — доспехи рыцаря
+1–3 или R — оружие          Z — облик (скин) героя
 T — день (солнце) / ночь (луна)   N — звук   M — карта
 G — качество   O — настройки графики   F — экран   Esc — меню</div>
 </div>
@@ -270,6 +299,6 @@ G — качество   O — настройки графики   F — экр�
   <div id="err"></div>
 </div>
 <script src="js/vendor/photon-realtime.js?v=260"></script>
-<script type="module" src="js/main.js?v=290"></script>
+<script type="module" src="js/main.js?v=300"></script>
 </body>
 </html>
