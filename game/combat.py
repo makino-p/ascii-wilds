@@ -9,6 +9,8 @@ attacker; blocking / dodging / parrying is decided by the defender.
 # move = (dur, reach, arc, dmg, stamina, extra)
 #   extra: "lunge" forward speed, "spin" full circle, "multi" repeated hits,
 #          "stun" stagger the target, "aoe" ground slam around a point
+#   guns ("gun"): reach = range (m), arc = spread (deg); "pellets" shot / flame cone,
+#          "pierce" passes through, "aoe" blast at the impact point, "volley" two shots, "fx" tracer look
 MOVES = {
     0: [  # samurai
         {"name": "Катана",
@@ -27,6 +29,10 @@ MOVES = {
          "light": (0.24, 2.3, 110, 7, 8, {}),
          "heavy": (0.48, 2.5, 180, 18, 20, {}),
          "special": (0.80, 2.4, 120, 8, 40, {"multi": 0.15, "label": "Шквал — серия ударов"})},
+        {"name": "Танэгасима",
+         "light": (1.40, 45.0, 3, 34, 10, {"gun": True}),
+         "heavy": (0.50, 2.2, 100, 12, 12, {}),
+         "special": (1.80, 60.0, 2, 55, 30, {"gun": True, "pierce": True, "label": "Прицельный выстрел — насквозь"})},
     ],
     1: [  # knight
         {"name": "Меч",
@@ -45,6 +51,10 @@ MOVES = {
          "light": (0.45, 3.8, 100, 13, 13, {}),
          "heavy": (0.75, 4.0, 160, 30, 26, {}),
          "special": (0.70, 3.9, 360, 24, 40, {"spin": True, "label": "Жатва — круговой мах"})},
+        {"name": "Ручная кулеврина",
+         "light": (1.70, 28.0, 6, 30, 14, {"gun": True, "aoe": 2.2, "fx": 3}),
+         "heavy": (0.60, 2.4, 110, 16, 14, {"stun": 0.4}),
+         "special": (2.20, 32.0, 6, 45, 38, {"gun": True, "aoe": 3.5, "stun": 0.8, "fx": 3, "label": "Ядро — взрыв по площади"})},
     ],
     2: [  # ninja
         {"name": "Ниндзято",
@@ -59,6 +69,10 @@ MOVES = {
          "light": (0.36, 3.8, 90, 10, 11, {}),
          "heavy": (0.62, 4.0, 160, 24, 22, {}),
          "special": (0.66, 4.2, 360, 22, 38, {"spin": True, "label": "Цепь — круг серпа"})},
+        {"name": "Бадзё-дзуцу",
+         "light": (0.75, 22.0, 5, 16, 7, {"gun": True}),
+         "heavy": (0.40, 2.0, 100, 10, 9, {}),
+         "special": (0.90, 7.0, 8, 26, 28, {"gun": True, "lunge": 14.0, "label": "Выстрел в упор с рывком"})},
     ],
     3: [  # monk
         {"name": "Шест бо",
@@ -73,6 +87,10 @@ MOVES = {
          "light": (0.40, 3.3, 110, 11, 12, {}),
          "heavy": (0.70, 3.4, 140, 26, 24, {"aoe": 2.2}),
          "special": (0.85, 3.6, 360, 24, 40, {"aoe": 3.6, "stun": 0.9, "label": "Гонг — волна звона"})},
+        {"name": "Огненное копьё",
+         "light": (0.90, 9.0, 22, 7, 9, {"gun": True, "pellets": 3, "fx": 2}),
+         "heavy": (0.55, 3.4, 90, 18, 18, {}),
+         "special": (1.40, 11.0, 35, 6, 34, {"gun": True, "pellets": 6, "stun": 0.5, "fx": 2, "label": "Огненный вихрь"})},
     ],
     4: [  # viking
         {"name": "Топор и щит",
@@ -87,6 +105,10 @@ MOVES = {
          "light": (0.50, 3.4, 130, 17, 15, {}),
          "heavy": (0.85, 3.6, 150, 40, 30, {}),
          "special": (0.80, 3.6, 70, 48, 42, {"aoe": 2.6, "label": "Рагнарёк — удар сверху"})},
+        {"name": "Северный мушкетон",
+         "light": (1.20, 14.0, 14, 9, 10, {"gun": True, "pellets": 5, "fx": 1}),
+         "heavy": (0.60, 2.4, 120, 18, 16, {}),
+         "special": (1.60, 12.0, 28, 9, 34, {"gun": True, "pellets": 9, "stun": 0.6, "fx": 1, "label": "Громовой залп"})},
     ],
     5: [  # shaman
         {"name": "Посох духов",
@@ -101,6 +123,10 @@ MOVES = {
          "light": (0.28, 2.3, 120, 8, 9, {}),
          "heavy": (0.52, 2.5, 180, 19, 20, {}),
          "special": (0.80, 2.4, 130, 8, 38, {"multi": 0.14, "label": "Танец бури"})},
+        {"name": "Ружьё духов",
+         "light": (1.10, 40.0, 4, 24, 9, {"gun": True, "fx": 4}),
+         "heavy": (0.50, 2.4, 100, 12, 12, {}),
+         "special": (1.50, 55.0, 3, 32, 30, {"gun": True, "pierce": True, "stun": 0.6, "fx": 4, "label": "Стрела духа — насквозь, оглушает"})},
     ],
     6: [  # corsair
         {"name": "Сабля",
@@ -115,13 +141,18 @@ MOVES = {
          "light": (0.24, 2.4, 110, 7, 8, {}),
          "heavy": (0.48, 2.6, 180, 18, 20, {}),
          "special": (0.78, 2.5, 120, 8, 38, {"multi": 0.14, "label": "Шквал клинков"})},
+        {"name": "Пара пистолей",
+         "light": (0.55, 24.0, 5, 13, 6, {"gun": True}),
+         "heavy": (0.42, 2.2, 110, 11, 9, {}),
+         "special": (0.90, 24.0, 6, 13, 30, {"gun": True, "volley": True, "label": "Двойной залп"})},
     ],
 }
 
 # blocking: damage reduction, perfect-parry window (s) – samurai parry better, knight blocks harder
 BLOCK = {0: (0.65, 0.28), 1: (0.85, 0.18), 2: (0.55, 0.32), 3: (0.6, 0.3),
          4: (0.85, 0.18), 5: (0.6, 0.26), 6: (0.65, 0.24)}
-TWO_HANDED = {(0, 2), (1, 2), (1, 3), (2, 2), (3, 0), (3, 2), (4, 2), (5, 0)}      # (hero, weapon) without a shield / off-hand guard
+TWO_HANDED = {(0, 2), (1, 2), (1, 3), (2, 2), (3, 0), (3, 2), (4, 2), (5, 0),
+              (0, 4), (1, 4), (3, 3), (4, 3), (5, 3)}   # + long guns      # (hero, weapon) without a shield / off-hand guard
 
 STAMINA_MAX = 100.0
 DODGE_COST = 18.0

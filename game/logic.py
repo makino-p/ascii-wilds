@@ -32,6 +32,11 @@ WEAPONS = {
     5: [(1.1, 3.5, 0.98), (0.8, 2.1, 1.05), (0.85, 2.3, 1.03)],                    # spirit staff, bone knife, hatchets
     6: [(0.95, 2.5, 1.02), (1.1, 2.6, 0.98), (0.85, 2.4, 1.04)],                   # sabre, cutlass, two sabres
 }
+# firearms suited to each hero (last weapon of every list): reach is the stock bash
+GUNS = {0: (1.0, 2.2, 0.95), 1: (1.0, 2.4, 0.9), 2: (1.0, 2.0, 1.02), 3: (1.0, 3.4, 0.97),
+        4: (1.0, 2.4, 0.92), 5: (1.0, 2.4, 0.97), 6: (1.0, 2.2, 1.0)}
+for _h, _g in GUNS.items():
+    WEAPONS[_h].append(_g)
 
 
 class Game:
@@ -42,6 +47,9 @@ class Game:
         self.hero = 0
         self.weapon = 0
         self.ice = False
+        self.aiming = False
+        self.aim_yaw = 0.0
+        self.aim_pitch = 0.0
         self.x, self.z = self._spawn()
         self.y = self.height(self.x, self.z)
         self.vx = self.vz = 0.0
@@ -204,6 +212,7 @@ class Game:
         sprint = bool(int(held) & 1)
         want_block = bool(int(held) & 2)
         jump_held = bool(int(held) & 4)
+        self.aiming = bool(int(held) & 8) and MOVES[self.hero][self.weapon]["light"][5].get("gun", False)
         if others is not None:
             try:
                 o = list(others)
@@ -224,6 +233,9 @@ class Game:
                     self.weapon %= len(WEAPONS[self.hero])
                 elif e.startswith("weapon:"):
                     self.weapon = int(e[7:]) % len(WEAPONS[self.hero])
+                elif e.startswith("face:"):
+                    a_, p_ = e[5:].split(":")
+                    self.aim_yaw, self.aim_pitch = float(a_), max(-1.2, min(1.2, float(p_)))
                 elif e.startswith("ice:"):
                     self.ice = e[4:] == "1"
                 elif e.startswith("notrees:"):
@@ -237,6 +249,8 @@ class Game:
                     parts = e.split(":")
                     kind = "light" if parts[0] == "attack" else parts[0]
                     aim = float(parts[1]) if len(parts) > 1 and parts[1] else None
+                    if len(parts) > 2 and parts[2]:
+                        self.aim_pitch = max(-1.2, min(1.2, float(parts[2])))
                     if self.act is None:
                         self._start_move(kind, aim)
                     elif kind == "light":
@@ -305,7 +319,9 @@ class Game:
         if self.gliding:
             speed *= 1.5            # soaring with the cape open
         if self.act is not None:
-            speed *= 0.3
+            speed *= 0.3 if not self.act["move"][5].get("gun") else 0.6
+        if self.aiming:
+            speed = min(speed, h["speed"] * 0.6)      # careful steps while aiming
         # block: hold to guard, drains stamina, slows you down
         can_block = want_block and self.act is None and self.dodge_t < 0 and self.stun_t <= 0 and self.down_t < 0 \
             and not self.air and self.stamina > 1.0
@@ -393,7 +409,10 @@ class Game:
             else:
                 self.y = floor_y
         sp = math.hypot(self.vx, self.vz)
-        if sp > 0.3 and self.act is None and not self.blocking:
+        if self.aiming and self.down_t < 0:
+            d = (self.aim_yaw - self.yaw + math.pi) % (2 * math.pi) - math.pi
+            self.yaw += d * min(1.0, dt * 20.0)
+        elif sp > 0.3 and self.act is None and not self.blocking:
             target = math.atan2(self.vx, self.vz)
             d = (target - self.yaw + math.pi) % (2 * math.pi) - math.pi
             self.yaw += d * min(1.0, dt * 8.0)
@@ -426,7 +445,7 @@ class Game:
                 float(a["combo"]) if a else 0.0, self.energy, 1.0 if self.stun_t > 0 else 0.0,
                 1.0 if self.sitting else 0.0,
                 self.fire[0] if self.fire else 0.0, self.fire[1] if self.fire else -999.0, self.fire[2] if self.fire else 0.0,
-                1.0 if self.gliding else 0.0, float(self.flaps)], cues, balls
+                1.0 if self.gliding else 0.0, float(self.flaps), 1.0 if self.aiming else 0.0], cues, balls
 
     # ---------------------------------------------------------------- dragon
     def _update_dragon(self, dt, reach, adur):
@@ -560,7 +579,7 @@ class Game:
             self.cues.append("tired")
             return
         combo = 0
-        if kind == "light" and self.time - self.last_light_end < 0.45:
+        if kind == "light" and self.time - self.last_light_end < 0.45 and not extra.get("gun"):
             combo = (self.combo + 1) % 3
         self.combo = combo if kind == "light" else 0
         if combo == 2:                         # third hit of the chain is a finisher
@@ -571,7 +590,7 @@ class Game:
         self.blocking = False
         self.attack_dir = -self.attack_dir
         self.act = {"kind": kind, "t": 0.0, "dur": dur, "move": (dur, reach, arc, dmg, cost, extra),
-                    "hit": set(), "rehit": 0.0, "combo": combo, "slam": False}
+                    "hit": set(), "rehit": 0.0, "combo": combo, "slam": False, "shots": 0}
         self.cues.append("%s:%d:%d" % (kind, combo, 1 if extra.get("spin") else 0))
 
     def _lunge(self):
@@ -592,6 +611,14 @@ class Game:
         a["t"] += dt
         dur, reach, arc, dmg, cost, extra = a["move"]
         f = a["t"] / dur
+        if extra.get("gun"):
+            n = 2 if extra.get("volley") else 1
+            if a["shots"] < n and f >= (0.08 if a["shots"] == 0 else 0.45):
+                a["shots"] += 1
+                self._fire(reach, arc, dmg, extra, a["kind"])
+            if a["t"] >= dur:
+                self.act = None
+            return
         lo, hi = (0.15, 0.9) if (extra.get("spin") or extra.get("multi")) else (0.35, 0.72)
         if extra.get("multi"):
             a["rehit"] += dt
@@ -625,6 +652,71 @@ class Game:
             if a["kind"] == "light":
                 self.last_light_end = self.time
             self.act = None
+
+    def _fire(self, rng, spread, dmg, extra, kind):
+        """Hitscan shot from the muzzle along the aim: players, dragon orbs, terrain."""
+        cy, sy = math.cos(self.aim_pitch), math.sin(self.aim_pitch)
+        dx, dy, dz = math.sin(self.yaw) * cy, sy, math.cos(self.yaw) * cy
+        ox, oy, oz = self.x + dx * 0.7, self.y + 1.4 + dy * 0.7, self.z + dz * 0.7
+        # the ground stops the shot
+        end = rng
+        t = 1.0
+        while t < rng:
+            px, py, pz = ox + dx * t, oy + dy * t, oz + dz * t
+            if py < max(self.height(px, pz), -0.9):
+                end = t
+                break
+            t += 0.75
+        tol = math.tan(math.radians(spread * 0.5))
+        pellets = extra.get("pellets", 0)
+        hits = []
+        for (oid, px, py, pz) in self.others:
+            vx, vy, vz = px - ox, py + 1.0 - oy, pz - oz
+            tt = vx * dx + vy * dy + vz * dz
+            if tt <= 0 or tt > end + 0.5:
+                continue
+            lat = math.sqrt(max(0.0, vx * vx + vy * vy + vz * vz - tt * tt))
+            if lat < 0.55 + tt * tol:
+                hits.append((tt, oid, px, pz, lat))
+        hits.sort()
+        if not pellets and not extra.get("pierce") and hits:
+            hits = hits[:1]
+            end = hits[0][0]
+        stun = extra.get("stun", 0.0)
+        for (tt, oid, px, pz, lat) in hits:
+            k = 1.0 - 0.5 * tt / rng
+            if pellets:
+                # more of the shot lands the closer to the centre of the cone
+                k *= max(1.0, pellets * (1.0 - lat / (0.55 + tt * tol + 1e-6)))
+            self._hit(oid, px, pz, dmg * k, stun, kind)
+        # light orbs of the dragon can be shot down
+        keep = []
+        for b in self.balls:
+            vx, vy, vz = float(b["p"][0]) - ox, float(b["p"][1]) - oy, float(b["p"][2]) - oz
+            tt = vx * dx + vy * dy + vz * dz
+            lat = math.sqrt(max(0.0, vx * vx + vy * vy + vz * vz - tt * tt))
+            if 0 < tt < end + 0.5 and lat < 0.8 + tt * tol:
+                self._orb_parried(b)
+            else:
+                keep.append(b)
+        self.balls = keep
+        ex, ey, ez = ox + dx * end, oy + dy * end, oz + dz * end
+        self.cues.append("shot:%.2f:%.2f:%.2f:%.2f:%.2f:%.2f:%d" % (ox, oy, oz, ex, ey, ez, extra.get("fx", 0)))
+        if extra.get("aoe"):
+            self.cues.append("slam:%.2f:%.2f" % (ex, ez))
+            for (oid, px, py, pz) in self.others:
+                d = math.hypot(px - ex, pz - ez)
+                if d < extra["aoe"] and abs(py - ey) < 3.0:
+                    self._hit(oid, px, pz, dmg * 0.7 * (1.0 - 0.5 * d / extra["aoe"]), stun, kind)
+
+    def _orb_parried(self, b):
+        d = self.dragon
+        self.cues.append("parry:%.2f:%.2f:%.2f" % tuple(b["p"]))
+        d["parried"] += 1
+        if d["mode"] == 1 and d["parried"] >= 10:
+            d["mode"] = 0
+            d["target"] = None
+            self.cues.append("retreat")
 
     def _hit(self, oid, ox, oz, dmg, stun, kind):
         d = math.hypot(ox - self.x, oz - self.z) or 1.0

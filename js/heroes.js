@@ -313,43 +313,109 @@ function sabre(scale = 1, broad = false) {
 }
 const cutlass = () => sabre(0.9, true);
 
+// ---------------------------------------------------------------- firearms (barrel along +y, grip at the origin, +z is "down")
+const iron = () => mat(0x2c2e34, { metal: 0.8, rough: 0.4 });
+const brass = () => mat(0xc9a24a, { metal: 0.85, rough: 0.3 });
+function tanegashima() {                     // Japanese matchlock: long slim barrel, wooden full stock
+  const g = group(), wood = mat(0x6a3a1e, { rough: 0.8 });
+  g.add(mesh(cyl(0.014, 0.017, 1.0, 8), iron(), 0, 0.55, -0.01));
+  g.add(mesh(box(0.045, 0.82, 0.05), wood, 0, 0.45, 0.025));
+  g.add(mesh(box(0.04, 0.26, 0.085), wood, 0, -0.08, 0.05, 0.25, 0, 0));
+  for (const y of [0.25, 0.55, 0.85]) g.add(mesh(cyl(0.026, 0.026, 0.02, 8), brass(), 0, y, 0.01));
+  g.add(mesh(box(0.012, 0.08, 0.012), brass(), 0.02, 0.12, -0.01, 0.6, 0, 0));      // serpentine
+  g.add(mesh(cyl(0.006, 0.006, 0.4, 5), mat(0xb02a1e), 0.03, 0.05, 0.04, 0.3, 0, 0.2));   // slow match cord
+  g.add(mesh(cyl(0.02, 0.02, 0.03, 8), iron(), 0, 1.06, -0.01));
+  return g;
+}
+function culverin() {                        // hand culverin: a short heavy tube on a wooden tiller
+  const g = group();
+  g.add(mesh(cyl(0.045, 0.055, 0.55, 12), iron(), 0, 0.35, -0.02));
+  g.add(mesh(cyl(0.06, 0.06, 0.05, 12), iron(), 0, 0.62, -0.02));
+  for (const y of [0.15, 0.4]) g.add(mesh(cyl(0.058, 0.058, 0.03, 12), brass(), 0, y, -0.02));
+  g.add(mesh(box(0.045, 0.7, 0.045), mat(0x5a3a22, { rough: 0.9 }), 0, -0.25, 0.03));
+  g.add(mesh(sph(0.03, 8, 6), brass(), 0, 0.12, -0.08));
+  return g;
+}
+function horsePistol(scale = 1) {            // bajo-zutsu / flintlock: short barrel and a curved grip
+  const g = group();
+  g.add(mesh(cyl(0.013, 0.016, 0.34, 8), iron(), 0, 0.2, -0.01));
+  g.add(mesh(box(0.035, 0.26, 0.04), mat(0x5a2e18, { rough: 0.8 }), 0, 0.12, 0.02));
+  g.add(mesh(box(0.034, 0.15, 0.05), mat(0x5a2e18, { rough: 0.8 }), 0, -0.04, 0.06, -0.6, 0, 0));
+  g.add(mesh(sph(0.03, 8, 6), brass(), 0, -0.09, 0.1));
+  g.add(mesh(cyl(0.02, 0.02, 0.02, 8), brass(), 0, 0.36, -0.01));
+  g.add(mesh(box(0.012, 0.05, 0.03), brass(), 0.02, 0.04, -0.03, 0.5, 0, 0));       // lock
+  g.scale.setScalar(scale);
+  return g;
+}
+function fireLance() {                       // bamboo spear with a gunpowder tube at the tip
+  const g = shaft(1.6, -0.75, 0xb8a860, 0.02);
+  for (let i = 0; i < 5; i++) g.add(mesh(cyl(0.024, 0.024, 0.015, 8), mat(0x8a7a40), 0, -0.6 + i * 0.32, 0));
+  g.add(mesh(cyl(0.04, 0.04, 0.3, 10), mat(0xb02a1e, { rough: 0.8 }), 0, 0.98, 0.04));
+  for (const y of [0.88, 1.08]) g.add(mesh(cyl(0.043, 0.043, 0.02, 10), mat(0x2a2a2a), 0, y, 0.04));
+  g.add(mesh(new THREE.ConeGeometry(0.028, 0.2, 4), mat(0xdfe6f0, { metal: 0.9, rough: 0.3 }), 0, 1.0, 0));
+  return g;
+}
+function blunderbuss() {                     // northern blunderbuss: flared muzzle, carved stock
+  const g = group(), wood = mat(0x7a4a26, { rough: 0.85 });
+  g.add(mesh(cyl(0.022, 0.026, 0.62, 10), brass(), 0, 0.4, -0.01));
+  g.add(mesh(new THREE.ConeGeometry(0.075, 0.13, 12, 1, true), brass(), 0, 0.75, -0.01, Math.PI, 0, 0));
+  g.add(mesh(box(0.05, 0.5, 0.055), wood, 0, 0.25, 0.03));
+  g.add(mesh(box(0.05, 0.3, 0.1), wood, 0, -0.1, 0.06, 0.3, 0, 0));
+  for (let i = 0; i < 3; i++) g.add(mesh(box(0.052, 0.012, 0.06), mat(0x2a1a10), 0, -0.02 - i * 0.06, 0.06, 0.3, 0, 0));
+  return g;
+}
+function spiritRifle() {                     // long flintlock dressed with feathers and a glowing crystal
+  const g = tanegashima();
+  g.add(mesh(new THREE.OctahedronGeometry(0.035), mat(0x7af0ff, { emissive: new THREE.Color(0x40c8ff), ei: 2.2 }), 0, 1.0, -0.06));
+  for (let i = 0; i < 3; i++) g.add(mesh(box(0.02, 0.14, 0.004), mat([0xc23a2a, 0xf0ece0, 0x2a8a8a][i]), 0.03, 0.2 - i * 0.03, 0.08 + i * 0.02, 0.5, 0, 0.3));
+  for (let i = 0; i < 5; i++) g.add(mesh(sph(0.012, 5, 4), mat(0x2aa0a0), 0.03, 0.32 + i * 0.03, 0.05));
+  return g;
+}
+
 export const WEAPONS = {
   samurai: [
     { name: 'Катана', build: () => katana(1.0) },
     { name: 'Нодати', build: nodachi, spin: true },
     { name: 'Нагината', build: naginata, pole: true, thrust: true },
     { name: 'Два клинка', build: () => katana(1.0), dual: true },
+    { name: 'Танэгасима', build: tanegashima, gun: 'rifle' },
   ],
   knight: [
     { name: 'Меч', build: longsword },
     { name: 'Секира', build: battleAxe },
     { name: 'Боевой молот', build: warhammer, heavy: true },
     { name: 'Алебарда', build: halberd, pole: true, spin: true },
+    { name: 'Ручная кулеврина', build: culverin, gun: 'rifle', heavy: true },
   ],
   ninja: [
     { name: 'Ниндзято', build: () => ninjato() },
     { name: 'Два танто', build: tanto, dual: true, off: tanto },
     { name: 'Кусаригама', build: kusarigama, pole: true, spin: true },
+    { name: 'Бадзё-дзуцу', build: () => horsePistol(1.05), gun: 'pistol' },
   ],
   monk: [
     { name: 'Шест бо', build: () => bo(), pole: true, spin: true },
     { name: 'Кулаки', build: fistWrap, dual: true, off: fistWrap, fists: true },
     { name: 'Посох с кольцами', build: ringStaff, pole: true },
+    { name: 'Огненное копьё', build: fireLance, gun: 'lance', pole: true },
   ],
   viking: [
     { name: 'Топор и щит', build: () => handAxe(1.1) },
     { name: 'Меч и щит', build: () => { const g = longsword(); g.scale.setScalar(0.82); return g; }, spin: true },
     { name: 'Датская секира', build: daneAxe, heavy: true },
+    { name: 'Северный мушкетон', build: blunderbuss, gun: 'rifle', heavy: true },
   ],
   shaman: [
     { name: 'Посох духов', build: spiritStaff, pole: true, thrust: true },
     { name: 'Костяной нож', build: boneKnife },
     { name: 'Два топорика', build: hatchet, dual: true, off: hatchet },
+    { name: 'Ружьё духов', build: spiritRifle, gun: 'rifle' },
   ],
   corsair: [
     { name: 'Сабля', build: () => sabre() },
     { name: 'Тесак', build: cutlass, spin: true },
     { name: 'Две сабли', build: () => sabre(), dual: true, off: () => sabre(0.85) },
+    { name: 'Пара пистолей', build: () => horsePistol(), gun: 'pistol', dual: true, off: () => horsePistol() },
   ],
 };
 
@@ -899,10 +965,22 @@ export const HERO_LIST = [
   { key: 'shaman', name: 'ШАМАНКА', desc: 'Посох духов бьёт дальше всех', skins: SHAMAN_SKINS, build: buildShaman, color: '#40e0c0', ghost: 0x30e0b0, metal: false },
   { key: 'corsair', name: 'КОРСАР', desc: 'Сабли, выпады и абордажные рывки', skins: CORSAIR_SKINS, build: buildCorsair, color: '#40c0ff', ghost: 0x40b0ff, metal: false },
 ];
+// ankle joints: the boots / sabatons built on the shin move into a foot group, so feet can roll
+// (heel strike, flat stance, toe push-off) instead of staying rigid with the shin
+function addAnkles(R) {
+  for (const [knee, name] of [[R.lKnee, 'lAnk'], [R.rKnee, 'rAnk']]) {
+    const ank = group(0, -0.4, 0);
+    for (const c of [...knee.children]) if (c.position.y < -0.37) { knee.remove(c); c.position.y += 0.4; ank.add(c); }
+    knee.add(ank);
+    R[name] = ank;
+  }
+}
+
 export function buildHero(idx, skin = 0) {
   const H = HERO_LIST[(idx % HERO_LIST.length + HERO_LIST.length) % HERO_LIST.length];
   const R = H.build(((skin % H.skins.length) + H.skins.length) % H.skins.length);
   R.heroIdx = HERO_LIST.indexOf(H);
+  addAnkles(R);
   return R;
 }
 
@@ -939,7 +1017,7 @@ const ease = (t) => t * t * (3 - 2 * t);
 // jump between states (sit -> stand, guard -> run, landing, glide …) by letting the visible pose
 // travel to the new one with a soft exponential ease, while continuous motion (walk cycle, swings)
 // passes through without lag.
-const JOINTS = ['hips', 'torso', 'head', 'lHip', 'rHip', 'lKnee', 'rKnee', 'lSh', 'lEl', 'rSh', 'rEl', 'rHand'];
+const JOINTS = ['hips', 'torso', 'head', 'lHip', 'rHip', 'lKnee', 'rKnee', 'lAnk', 'rAnk', 'lSh', 'lEl', 'rSh', 'rEl', 'rHand', 'lHand'];
 const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 function settle(R, s, dt) {
   if (!R._sm) {
@@ -974,28 +1052,50 @@ export function animate(R, s, time) {
   const dt = Math.min(0.1, Math.max(0.001, time - (R._time ?? time - 0.016)));
   R._time = time;
   const moving = Math.min(1, s.speed / 2.4);
-  const run = Math.max(0, Math.min(1, (s.speed - 3.2) / 2.2));      // sprinting (Shift)
+  // walk -> run blend (Shift); smoothed so the gait changes over a few steps, not in one frame
+  const runT = Math.max(0, Math.min(1, (s.speed - 3.2) / 2.2));
+  R._run = (R._run ?? runT) + (runT - (R._run ?? runT)) * (1 - Math.exp(-dt * 6));
+  const run = R._run;
   const ph = s.walk * Math.PI;
   const sw = Math.sin(ph) * moving;
   const breath = Math.sin(time * 2.2) * 0.012 * (1 - moving);
-  R.hips.position.y = 0.95 + Math.abs(Math.cos(ph)) * 0.05 * moving - 0.03 * moving + breath;
-  R.hips.rotation.set(0, sw * 0.12, 0);
-  R.torso.rotation.set(0.06 * moving + 0.22 * run, -sw * (0.18 + 0.1 * run), 0);
+  // body height: a walk vaults over the stance leg (highest at mid-stance); a run sinks into the
+  // stance and flies between steps (lowest at mid-stance)
+  const ac = Math.abs(Math.cos(ph));
+  R.hips.position.y = 0.95 + breath + moving * (-0.03 + (1 - run) * 0.05 * ac + run * (0.075 * (1 - ac) - 0.085));
+  R.hips.rotation.set(0, sw * (0.12 + 0.06 * run), -0.05 * Math.cos(ph) * moving * (1 - 0.5 * run));   // pelvis turns and drops
+  R.torso.rotation.set(0.06 * moving + 0.3 * run + run * moving * 0.04 * (1 - ac), -sw * (0.18 + 0.14 * run), 0);
   R.chest.scale.setScalar(1 + breath * 0.8);
-  const legA = 0.55 + 0.35 * run;
-  R.lHip.rotation.set(-sw * legA, 0, 0.03);
-  R.rHip.rotation.set(sw * legA, 0, -0.03);
-  R.lKnee.rotation.x = Math.max(0, Math.sin(ph - 1.2)) * (0.75 + 0.6 * run) * moving + 0.05;
-  R.rKnee.rotation.x = Math.max(0, Math.sin(ph + Math.PI - 1.2)) * (0.75 + 0.6 * run) * moving + 0.05;
-  R.head.rotation.set(-0.05, -R.torso.rotation.y * 0.5, 0);
-  // default arm poses
-  R.lSh.rotation.set(sw * 0.55, 0, 0.12);
-  R.lEl.rotation.set(-0.35 - moving * 0.2, 0, 0);
-  R.rSh.rotation.set(-sw * 0.45 - 0.2, 0, -0.18);
-  R.rEl.rotation.set(-0.6, 0, 0);
-  R.rHand.rotation.set(0.15, 0, 0);
+  // legs: each one goes through stance (foot on the ground, pushed back) and swing (folded, carried
+  // forward). Knee bend follows soft curves; the run adds a high knee in front and a heel kick behind.
+  const feet = [];
+  for (const [hip, knee, th, sd] of [[R.lHip, R.lKnee, ph, 1], [R.rHip, R.rKnee, ph + Math.PI, -1]]) {
+    const sn = Math.sin(th), cs = Math.cos(th);
+    const A = (0.5 + 0.38 * run) * moving;
+    const hipX = -sn * A - run * moving * 0.4 * Math.pow(Math.max(0, Math.sin(th + 0.5)), 2);
+    const swing = Math.pow(Math.max(0, Math.cos(th + 0.35 + 0.25 * run)), 1.4);
+    const stance = Math.max(0, -cs);
+    const kneeX = moving * (swing * (0.9 + 1.0 * run) + stance * (0.12 + 0.28 * run) * Math.sin(Math.min(Math.PI, Math.max(0, th % (2 * Math.PI) - Math.PI / 2)))) + 0.05;
+    hip.rotation.set(hipX, 0, 0.03 * sd + 0.04 * run * moving * sd * Math.max(0, cs));
+    knee.rotation.set(kneeX, 0, 0);
+    // foot angle in the world: flat in stance, heel rises at push-off, toes point down after it,
+    // toes lift just before the heel strikes
+    const st = Math.max(0, Math.min(1, (-cs + 0.15) * 3));
+    const footW = moving * ((1 - st) * (0.65 * Math.max(0, -sn) - 0.3 * Math.max(0, sn)) + st * 0.5 * Math.pow(Math.max(0, -sn), 3));
+    feet.push(footW);
+  }
+  R.head.rotation.set(-0.05 - R.torso.rotation.x * 0.55, -R.torso.rotation.y * 0.5, 0);
+  // default arm poses; running pumps the arms with bent elbows
+  const armA = 0.55 + 0.4 * run;
+  R.lSh.rotation.set(sw * armA - 0.1 * run, 0, 0.12 + 0.06 * run);
+  R.lEl.rotation.set(-0.35 - moving * 0.2 - run * (0.95 + 0.25 * Math.max(0, -sw)), 0, 0);
+  R.rSh.rotation.set(-sw * (0.45 + 0.3 * run) - 0.2 - 0.1 * run, 0, -0.18 - 0.05 * run);
+  R.rEl.rotation.set(-0.6 - run * 0.65, 0, 0);
+  R.rHand.rotation.set(0.15 + run * 0.4, 0, 0);
+  R.lHand.rotation.set(0, 0, 0);
   const w = R.weaponInfo || {};
-  const twoHand = w.pole || w.heavy;
+  const twoHand = w.pole || w.heavy || w.gun === 'rifle' || w.gun === 'lance';
+  const shooting = !!w.gun && s.attackT >= 0 && s.actKind !== 1;      // a shot (heavy = stock bash)
   const shieldUp = !!(R.shield && R.shield.visible);
   const freeLeft = !twoHand && !w.dual && !shieldUp;
   if (shieldUp) {
@@ -1010,7 +1110,7 @@ export function animate(R, s, time) {
     R.lEl.rotation.set(-1.05, 0, 0);
   }
   // attack: wind-up, sweep, follow-through
-  if (s.attackT >= 0) {
+  if (s.attackT >= 0 && !shooting) {
     const D = s.attackDur;
     const t = Math.min(1, s.attackT / D);
     const dir = s.attackDir;
@@ -1037,7 +1137,7 @@ export function animate(R, s, time) {
     R.lKnee.rotation.x = 0.35; R.rKnee.rotation.x = 0.25;
   }
   // heavy attack: big overhead wind-up and a downward chop; thrust specials punch straight forward
-  if (s.attackT >= 0 && s.actKind >= 1) {
+  if (s.attackT >= 0 && s.actKind >= 1 && !shooting) {
     const t = Math.min(1, s.attackT / s.attackDur);
     const up = ease(Math.min(1, t / 0.4)), down = ease(Math.max(0, Math.min(1, (t - 0.4) / 0.3)));
     if (s.actKind === 1 || (w.thrust !== true && !s.spin && s.actKind === 2 && !s.thrust)) {
@@ -1055,6 +1155,32 @@ export function animate(R, s, time) {
       R.torso.rotation.set(0.25 * k, 0, 0);
       R.lHip.rotation.x = -0.6 * k; R.rHip.rotation.x = 0.4 * k;
     }
+  }
+  // firearms: shouldered and pointed along the aim (hand angle = −pitch keeps the barrel on target)
+  if (w.gun && (s.aim || shooting) && !s.sit && !s.down) {
+    const p = s.aimPitch || 0;
+    let kick = 0;
+    if (shooting) {
+      const t1 = s.attackT, t2 = s.attackT - s.attackDur * 0.45;
+      kick = Math.max(t1 < 0.2 ? 1 - t1 / 0.2 : 0, w.dual && t2 >= 0 && t2 < 0.2 ? 1 - t2 / 0.2 : 0);
+      kick *= kick;
+    }
+    if (w.gun === 'pistol') {
+      R.rSh.rotation.set(-Math.PI / 2 - p - 0.35 * kick, 0.12, 0); R.rEl.rotation.set(0, 0, 0); R.rHand.rotation.set(Math.PI / 2 - 0.25 * kick, 0, 0);
+      if (w.dual) { R.lSh.rotation.set(-Math.PI / 2 - p - 0.2 * kick, -0.12, 0); R.lEl.rotation.set(0, 0, 0); R.lHand.rotation.set(Math.PI / 2, 0, 0); }
+      else { R.lSh.rotation.set(0.1, 0, 0.25); R.lEl.rotation.set(-0.5, 0, 0); }
+      R.torso.rotation.y = w.dual ? 0 : -0.35;
+    } else if (w.gun === 'lance') {
+      R.rSh.rotation.set(-0.5 - p, 0.3, -0.1); R.rEl.rotation.set(-0.6, 0, 0); R.rHand.rotation.set(1.1 - 0.2 * kick, 0, 0);
+      R.lSh.rotation.set(-0.95 - p, -0.45, 0.1); R.lEl.rotation.set(-0.45, 0, 0);
+      R.torso.rotation.y = -0.25;
+    } else {
+      R.rSh.rotation.set(-1.0 - p - 0.3 * kick, 0.3, -0.15); R.rEl.rotation.set(-0.75, 0, 0); R.rHand.rotation.set(1.75 + 0.1 * kick, 0, 0);
+      R.lSh.rotation.set(-1.35 - p - 0.25 * kick, -0.6, 0.1); R.lEl.rotation.set(-0.3, 0, 0);
+      R.torso.rotation.y = -0.3;
+    }
+    R.torso.rotation.x = 0.05 - p * 0.25 - 0.12 * kick;
+    R.head.rotation.set(-p * 0.55, 0.28, 0);
   }
   // guard: weapon (or shield) raised in front of the body
   if (s.block) {
@@ -1147,10 +1273,24 @@ export function animate(R, s, time) {
   if (!s.sit && !s.down && !(s.dodgeT >= 0 && s.dodgeT < 0.45)) {
     const lean = -R._turn * 0.045 * Math.max(0.3, moving);
     R.torso.rotation.z += lean;
-    R.hips.rotation.z = lean * 0.5;
+    R.hips.rotation.z += lean * 0.5;
     R.head.rotation.z -= lean * 0.6;                         // head stays level-ish
     R.torso.rotation.x += Math.max(-0.14, Math.min(0.18, R._acc * 0.022));
   } else R.hips.rotation.z = 0;
+  // ankles: the feet keep the angle the gait wants (flat on the ground, rolling at push-off),
+  // whatever the hip and knee do; in the air the toes point, sitting they rest
+  if (R.lAnk) {
+    const air = s.air || (s.dodgeT >= 0 && s.dodgeT < 0.45) || s.dash;
+    const legs = [[R.lHip, R.lKnee, R.lAnk, feet[0]], [R.rHip, R.rKnee, R.rAnk, feet[1]]];
+    for (const [hip, knee, ank, fw] of legs) {
+      let a;
+      if (s.sit && !s.down) a = 0.45;
+      else if (s.down) a = 0.3;
+      else if (air) a = 0.55;
+      else a = (s.attackT >= 0 || s.block ? 0 : fw) - (hip.rotation.x + knee.rotation.x + R.hips.rotation.x);
+      ank.rotation.set(Math.max(-0.9, Math.min(1.1, a)), 0, 0);
+    }
+  }
   settle(R, s, dt);
   // cape / plume: damped springs driven by speed, falling and turning (follow-through)
   if (R.cape) {

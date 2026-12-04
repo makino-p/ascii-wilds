@@ -5,20 +5,20 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { FinalPass } from './post.js?v=300';
-import { Profiler } from './profiler.js?v=300';
-import { Story } from './story.js?v=300';
+import { FinalPass } from './post.js?v=310';
+import { Profiler } from './profiler.js?v=310';
+import { Story } from './story.js?v=310';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js?v=300';
-import { Sound } from './audio.js?v=300';
-import { Dragon } from './dragon.js?v=300';
-import { Clouds } from './clouds.js?v=300';
-import { Net } from './net.js?v=300';
-import { Campfire } from './campfire.js?v=300';
-import { buildHero, HERO_LIST, animate, equip, WEAPONS } from './heroes.js?v=300';
-import { Save } from './save.js?v=300';
+import { AsciiPass, makeAtlas } from './ascii.js?v=310';
+import { Sound } from './audio.js?v=310';
+import { Dragon } from './dragon.js?v=310';
+import { Clouds } from './clouds.js?v=310';
+import { Net } from './net.js?v=310';
+import { Campfire } from './campfire.js?v=310';
+import { buildHero, HERO_LIST, animate, equip, WEAPONS } from './heroes.js?v=310';
+import { Save } from './save.js?v=310';
 
-const VERSION = '3.0.0';
+const VERSION = '3.1.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -278,6 +278,9 @@ function applySeason(instant = false) {
 function updateSeason(dt) {
   const u = shared.uSeason.value, k = 1 - Math.exp(-dt * 1.2);    // ~2–3 s cross-fade
   u.x += (seasonW.x - u.x) * k; u.y += (seasonW.y - u.y) * k; u.z += (seasonW.z - u.z) * k; u.w += (seasonW.w - u.w) * k;
+  // deep winter: grass and foliage are not drawn at all (also saves their whole cost)
+  grassMat.visible = leafMat.visible = u.w < 0.97;
+  fireflies.visible = u.w < 0.5;
 }
 
 // ---- trample map: grass remembers footsteps and sword cuts (world-wrapped 128 m)
@@ -358,7 +361,7 @@ function strokeMaterial(sway, push) {
         // seasons: bare branches and snow-buried grass in winter, thinner crowns in autumn
         float leaf = 1.0 - uPush;
         float sh0 = sHash(floor(p.xz * 1.7 + p.y * 0.9));
-        vHide = step(sh0, uSeason.w * mix(0.5, 0.72, leaf) + uSeason.z * 0.22 * leaf);
+        vHide = step(sh0, uSeason.w * 1.05 + uSeason.z * 0.22 * leaf);     // winter: every blade and leaf gone
         p.y -= w * uSeason.w * 0.18 * uPush;
         float rnd = h1(floor(p.xz * 7.0));
         // wind slowly turns over time
@@ -897,7 +900,12 @@ function setWeapon(heroIdx, w) {
   const list = WEAPONS[HERO_LIST[heroIdx].key];
   loadout.weapon[heroIdx] = (w + list.length) % list.length; store.set('aw3_w' + heroIdx, loadout.weapon[heroIdx]);
   equip(hero(heroIdx), loadout.weapon[heroIdx]);
-  if (gameMode === 'play' && heroIdx === state.hero) { pendingEvents.push('weapon:' + loadout.weapon[heroIdx]); toast(list[loadout.weapon[heroIdx]].name); }
+  if (gameMode === 'play' && heroIdx === state.hero) {
+    pendingEvents.push('weapon:' + loadout.weapon[heroIdx]);
+    const W = list[loadout.weapon[heroIdx]];
+    toast(W.name + (W.gun ? (isTouch ? ' · ✸ прицел, ⚔ выстрел' : ' · ЛКМ — прицел, ПКМ — выстрел') : ''));
+    if (!W.gun) aimHeld = false;
+  }
   updateLoadoutUI(); saveSoon();
 }
 const blob = new THREE.Mesh(new THREE.CircleGeometry(0.62, 24).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
@@ -1179,6 +1187,78 @@ function shockwave(x, z) {
 let shake = 0, camDip = 0;
 
 // dash afterimages
+// =================================================================== firearms
+// tracer from the muzzle to where the shot stopped, muzzle flash, smoke, impact dust
+const tracerGeo = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0).rotateX(Math.PI / 2);
+const tracers = [];
+const TRACER = [   // colour, thickness, life
+  [[2.4, 2.1, 1.3], 0.018, 0.12], [[2.2, 1.8, 1.0], 0.012, 0.1], [[2.6, 1.2, 0.3], 0.05, 0.25], [[2.6, 1.3, 0.4], 0.05, 0.22], [[0.6, 2.0, 2.6], 0.035, 0.4]];
+function tracer(a, b, fx) {
+  const [col, th, life] = TRACER[fx] || TRACER[0];
+  const m = fxBlend(new THREE.MeshBasicMaterial({ color: new THREE.Color(...col), opacity: 1 }));
+  const o = new THREE.Mesh(tracerGeo, m);
+  o.position.copy(a); o.lookAt(b); o.scale.set(th, th, a.distanceTo(b));
+  o.layers.set(1); o.frustumCulled = false;
+  scene.add(o);
+  tracers.push({ o, m, t: 0, life });
+}
+function updateTracers(dt) {
+  for (let i = tracers.length - 1; i >= 0; i--) {
+    const T = tracers[i]; T.t += dt;
+    T.m.opacity = Math.max(0, 1 - T.t / T.life);
+    if (T.t >= T.life) { scene.remove(T.o); T.m.dispose(); tracers.splice(i, 1); }
+  }
+}
+const _sa = new THREE.Vector3(), _sb = new THREE.Vector3();
+function shotFx(v, local) {
+  const [ox, oy, oz, ex, ey, ez, fx] = v;
+  _sa.set(ox, oy, oz); _sb.set(ex, ey, ez);
+  const dir = _sb.clone().sub(_sa).normalize();
+  const d = Math.hypot(ox - state.x, oz - state.z), vol = local ? 1 : Math.max(0, 1 - d / 60);
+  if (fx === 2) {
+    // fire lance: a roaring cone of flame
+    for (let i = 0; i < 70; i++) {
+      const s = 5 + Math.random() * 9, j = 0.35;
+      emit(ox, oy, oz, (dir.x + (Math.random() - 0.5) * j) * s, (dir.y + (Math.random() - 0.5) * j) * s + 0.6, (dir.z + (Math.random() - 0.5) * j) * s,
+        0.35 + Math.random() * 0.4, 2.6, 1.0 + Math.random() * 0.6, 0.2, 0.09, -1.5, 0.9);
+    }
+    if (vol > 0) { sound.play('swoosh', 0.9 * vol, 0.55); sound.play('blast', 0.4 * vol, 1.4); }
+  } else {
+    const n = fx === 1 ? 6 : 1;
+    for (let k = 0; k < n; k++) {
+      const b = n > 1 ? _sb.clone().add(new THREE.Vector3((Math.random() - 0.5), (Math.random() - 0.5) * 0.6, (Math.random() - 0.5)).multiplyScalar(_sa.distanceTo(_sb) * 0.18)) : _sb;
+      tracer(_sa, b, fx);
+    }
+    burst(ex, ey, ez, fx === 3 ? 40 : 12, 0.9, 0.8, 0.6, fx === 3 ? 6 : 3, 0.05);
+    if (vol > 0) {
+      sound.play('blast', (fx === 3 ? 1.0 : 0.75) * vol, fx === 3 ? 0.7 : fx === 1 ? 1.1 : 1.6);
+      sound.play('impact_thud', 0.35 * vol, 1.6, 0.05);
+      if (fx === 4) sound.play('orb', 0.5 * vol, 1.8);
+    }
+  }
+  // muzzle flash and a puff of powder smoke
+  for (let i = 0; i < 14; i++) emit(ox, oy, oz, dir.x * 3 + (Math.random() - 0.5) * 2, dir.y * 3 + Math.random(), dir.z * 3 + (Math.random() - 0.5) * 2, 0.12, 2.6, 2.0, 1.0, 0.07, 0, 0.8);
+  for (let i = 0; i < 8; i++) emit(ox + dir.x * 0.3, oy, oz + dir.z * 0.3, dir.x * 0.8 + (Math.random() - 0.5) * 0.4, 0.4 + Math.random() * 0.3, dir.z * 0.8 + (Math.random() - 0.5) * 0.4, 1.2 + Math.random(), 0.35, 0.35, 0.38, 0.12, -0.3, 0.97);
+  if (local) shake = Math.max(shake, fx === 3 ? 0.3 : 0.12);
+}
+// where the crosshair points: the camera ray, met by the ground or 60 m away
+const _ad = new THREE.Vector3();
+let aimPitch = 0;
+function gunAim() {
+  camera.getWorldDirection(_ad);
+  const c = camera.position;
+  let t = 3, hit = 60;
+  for (; t < 60; t += 1) {
+    const x = c.x + _ad.x * t, y = c.y + _ad.y * t, z = c.z + _ad.z * t;
+    if (y < Math.max(heightAt(x, z) ?? -1, -0.9)) { hit = t; break; }
+  }
+  const px = c.x + _ad.x * hit, py = c.y + _ad.y * hit, pz = c.z + _ad.z * hit;
+  const mx = state.x, my = state.y + 1.4, mz = state.z;
+  const yaw = Math.atan2(px - mx, pz - mz);
+  const pitch = Math.atan2(py - my, Math.hypot(px - mx, pz - mz));
+  return [yaw, Math.max(-1.1, Math.min(1.1, pitch))];
+}
+
 const ghosts = [];
 function spawnGhost(h, idx) {
   const g = h.root.clone(true);
@@ -1223,7 +1303,7 @@ worker.onmessage = (ev) => {
     const dtS = Math.max(1e-3, now - state.time);
     if (state.time) { state.vx = (s[0] - state.x) / dtS; state.vz = (s[2] - state.z) / dtS; }
     Object.assign(state, { x: s[0], y: s[1], z: s[2], yaw: s[3], speed: s[4], attackT: s[5], attackDir: s[6], dash: s[7], depth: s[8], hero: s[9] | 0, walk: s[10], attackDur: s[11], reach: s[12], weapon: s[13] | 0, jumpH: s[14], air: s[15] > 0.5, landT: s[16], sprint: s[17] > 0.5, vy: s[18], hp: s[27], hurtT: s[28], down: s[29] > 0.5, parried: s[30],
-      stamina: s[31], block: s[32] > 0.5, dodgeT: s[33], actKind: s[34] | 0, combo: s[35] | 0, energy: s[36], stun: s[37] > 0.5, sit: s[38] > 0.5, fireX: s[39], fireY: s[40], fireZ: s[41], glide: s[42] > 0.5, flaps: s[43] | 0, time: now });
+      stamina: s[31], block: s[32] > 0.5, dodgeT: s[33], actKind: s[34] | 0, combo: s[35] | 0, energy: s[36], stun: s[37] > 0.5, sit: s[38] > 0.5, fireX: s[39], fireY: s[40], fireZ: s[41], glide: s[42] > 0.5, flaps: s[43] | 0, aim: s[44] > 0.5, aimPitch: aimPitch, time: now });
     dragonState.p.set(s[20], s[21], s[22]); dragonState.v.set(s[23], s[24], s[25]); dragonState.mode = s[26];
     if (m.balls) syncOrbs(m.balls);
     for (const c of m.chunks) onChunk(c);
@@ -1242,7 +1322,13 @@ function handleCues(cues) {
   const h = hero(state.hero);
   for (const c of cues.split(',')) {
     const p = c.split(':');
-    if (p[0] === 'light' || p[0] === 'heavy' || p[0] === 'special') {
+    if ((p[0] === 'light' || p[0] === 'special') && curW().gun) {
+      // a shot: the tracer comes with its own "shot" cue
+    } else if (p[0] === 'shot') {
+      const v = p.slice(1).map(Number);
+      net.sendAction(['shot', ...v.map((x) => Math.round(x * 100) / 100)]);
+      shotFx(v, true);
+    } else if (p[0] === 'light' || p[0] === 'heavy' || p[0] === 'special') {
       const thrust = p[0] === 'special' && !!curW().thrust;
       const info = [p[0], +p[1], +p[2], thrust ? 1 : 0, state.attackDir, state.attackDur, state.reach];
       net.sendAction(['atk', ...info]);
@@ -1401,7 +1487,7 @@ function packState() {
     state.air ? 1 : 0, state.vy, state.landT, state.dash, state.hero, loadout.weapon[state.hero], loadout.skin[state.hero],
     state.hp ?? 100, state.down ? 1 : 0, state.hurtT ?? 9, state.depth,
     state.block ? 1 : 0, state.dodgeT ?? -1, state.actKind ?? -1, state.energy ?? 100, state.stun ? 1 : 0, curSpin(), curThrust(),
-    state.sit ? 1 : 0, state.fireX ?? 0, state.fireY ?? -999, state.fireZ ?? 0, myHue,
+    (state.sit ? 1 : 0) | (state.aim ? 2 : 0), state.fireX ?? 0, state.fireY ?? -999, state.fireZ ?? 0, myHue,
     d.mode, d.p.x, d.p.y, d.p.z, d.v.x, d.v.y, d.v.z];
   // my hunting dragon's orbs (others see them, only I can be hit)
   let n = 0;
@@ -1426,7 +1512,7 @@ net.onState = (id, nick, a) => {
   r.s = { speed: a[4], walk: a[5], attackT: a[6], attackDir: a[7], attackDur: a[8], air: a[9] > 0.5, vy: a[10], landT: a[11],
     dash: a[12] > 0.5, hp: a[16], down: a[17] > 0.5, hurtT: a[18], depth: a[19],
     block: a[20] > 0.5, dodgeT: a[21], actKind: a[22] | 0, energy: a[23], stun: a[24] > 0.5, spin: a[25] > 0.5, thrust: a[26] > 0.5,
-    sit: a[27] > 0.5 };
+    sit: ((a[27] | 0) & 1) > 0, aim: ((a[27] | 0) & 2) > 0 };
   // their campfire, in their own flame colour
   if (r.hue === null || Math.abs(r.hue - a[31]) > 0.001) { r.hue = a[31]; if (r.fire) { r.fire.dispose(); r.fire = null; } }
   if (a[29] > -900) {
@@ -1465,6 +1551,7 @@ net.onAction = (id, a) => {
 // actions that do not need the sender to be visible yet
 function netAction(id, a) {
   const me = net.myActorNr();
+  if (a[0] === 'shot') { if (a.length >= 8 && a.slice(1, 8).every(Number.isFinite)) shotFx(a.slice(1, 8), false); return true; }
   if (a[0] === 'hit' && a[1] === me) {
     // [hit, target, dmg, kx, kz, stun, kind, ax, az]
     pendingEvents.push(`dmg:${a[2]}:${a[3]}:${a[4]}:${a[5]}:${id}:${a[7]}:${a[8]}`);
@@ -1582,7 +1669,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Tab') { e.preventDefault(); $('players').classList.toggle('on'); }
   if (e.code === 'KeyN') { sound.setMuted(!sound.muted); toast(sound.muted ? 'Звук выключен' : 'Звук включён'); }
   if (e.code === 'KeyV') setCamMode(cam.mode + 1);
-  if (/^Digit[1-4]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
+  if (/^Digit[1-5]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
   if (e.code === 'KeyR') setWeapon(state.hero, loadout.weapon[state.hero] + 1);
   if (e.code === 'KeyZ') setSkin(state.hero, loadout.skin[state.hero] + 1);
   if (e.code === 'KeyM') toggleMap();
@@ -1616,14 +1703,26 @@ document.addEventListener('mousemove', (e) => {
 canvas.addEventListener('mousedown', (e) => {
   if (gameMode !== 'play') return;
   if (e.button === 2) strike('light');                               // right button: quick strike
-  else if (e.button === 0) { if (!locked()) lockPointer(); else strike('heavy'); }   // left: heavy blow
+  else if (e.button === 0) {
+    if (!locked()) lockPointer();
+    else if (curW().gun) aimHeld = true;                              // left with a firearm: aim
+    else strike('heavy');                                              // left: heavy blow
+  }
   else if (e.button === 1) { e.preventDefault(); mouseBlock = true; }  // middle: guard
 });
-canvas.addEventListener('mouseup', (e) => { if (e.button === 1) mouseBlock = false; });
-let mouseBlock = false, touchBlock = false, touchJump = false;
+canvas.addEventListener('mouseup', (e) => { if (e.button === 1) mouseBlock = false; if (e.button === 0) aimHeld = false; });
+let mouseBlock = false, touchBlock = false, touchJump = false, aimHeld = false, aimK = 0;
+function aiming() { return gameMode === 'play' && aimHeld && !!curW().gun && !state.down; }
 // attacks are aimed where the camera looks
 function aimYaw() { return Math.atan2(-Math.sin(cam.yaw), -Math.cos(cam.yaw)); }
-function strike(kind) { if (gameMode === 'play') pendingEvents.push(kind + ':' + aimYaw().toFixed(3)); }
+function strike(kind) {
+  if (gameMode !== 'play') return;
+  if (curW().gun && kind !== 'heavy') {
+    // shots go where the crosshair points (aiming) or straight ahead of the camera (from the hip)
+    const [y, p] = aimHeld ? gunAim() : [aimYaw(), 0.05];
+    pendingEvents.push(`${kind}:${y.toFixed(3)}:${p.toFixed(3)}`);
+  } else pendingEvents.push(kind + ':' + aimYaw().toFixed(3));
+}
 canvas.addEventListener('pointerdown', (e) => {
   if (gameMode !== 'play' || e.pointerType === 'mouse') return;
   if (e.pointerType !== 'mouse' && e.clientX < innerWidth * 0.5 && stick.id === null) {
@@ -1665,7 +1764,7 @@ function touchBtn(id, fn) {
   el.addEventListener('pointerleave', () => el.classList.remove('down'));
 }
 touchBtn('bAtk', () => strike('light'));
-touchBtn('bHeavy', () => strike('heavy'));
+touchBtn('bHeavy', () => { if (curW().gun) { aimHeld = !aimHeld; toast(aimHeld ? 'Прицел' : 'Прицел убран'); } else strike('heavy'); });
 touchBtn('bSpec', () => strike('special'));
 { // block is held, not tapped
   const b = $('bBlock');
@@ -1833,7 +1932,7 @@ const story = new Story({
   fx: fxBlend, echo: (k) => buildHero(k % NH, 0), animate, dragonMode: () => dragonState.mode,
 });
 window.AW.story = story;
-Object.assign(window.AW, { setOption: (k, v) => setOption(k, v), selectHero: (i) => selectHero(i), setSkin: (i, k) => setSkin(i, k), setWeapon: (i, w) => setWeapon(i, w), saver });
+Object.assign(window.AW, { aim: (v) => { aimHeld = v; }, setOption: (k, v) => setOption(k, v), selectHero: (i) => selectHero(i), setSkin: (i, k) => setSkin(i, k), setWeapon: (i, w) => setWeapon(i, w), saver });
 applySeason(true);
 for (const [id, name] of [['auto', '◷'], ...SEASONS]) {
   const b = document.createElement('button');
@@ -1866,10 +1965,12 @@ function frame(nowMs) {
     // Shift (or the stick pushed to the edge) = sprint, and a twice-as-high jump
     const sprint = gameMode === 'play' && (keys.has('ShiftLeft') || keys.has('ShiftRight') || (stick.id !== null && Math.hypot(stick.dx, stick.dy) > 0.92));
     const block = gameMode === 'play' && (keys.has('KeyQ') || mouseBlock || touchBlock);
+    if (aiming()) { const [ay, ap] = gunAim(); aimPitch = ap; pendingEvents.push(`face:${ay.toFixed(3)}:${ap.toFixed(3)}`); }
+    else aimPitch *= 0.8;
     const others = [];
     for (const [id, r] of remotes) if (r.pos && !r.s.down) others.push(id, r.pos.x, r.pos.y, r.pos.z);
     worker.postMessage({ type: 'step', id: ++stepId, dt: Math.min(0.1, now - (frame.lastStep || now)), mx, mz, events: pendingEvents.join(','),
-      held: (sprint ? 1 : 0) | (block ? 2 : 0) | (gameMode === 'play' && (keys.has('Space') || touchJump) ? 4 : 0), others });
+      held: (sprint ? 1 : 0) | (block ? 2 : 0) | (gameMode === 'play' && (keys.has('Space') || touchJump) ? 4 : 0) | (aiming() ? 8 : 0), others });
     frame.lastStep = now;
     pendingEvents = [];
     inFlight = true;
@@ -1937,7 +2038,7 @@ function frame(nowMs) {
     camDip *= Math.exp(-dt * 5);
     cam.tx += (hx - cam.tx) * k; cam.ty += (hy + lookUp - camDip - cam.ty) * ky; cam.tz += (hz - cam.tz) * k;
     // side view: swing the camera behind the hero while walking
-    if (mode.follow && state.speed > 1.0 && performance.now() - cam.lastDrag > 1500 && state.attackT < 0) {
+    if (mode.follow && state.speed > 1.0 && performance.now() - cam.lastDrag > 1500 && state.attackT < 0 && !aiming()) {
       const target = state.yaw + Math.PI;
       const d = Math.atan2(Math.sin(target - cam.yaw), Math.cos(target - cam.yaw));
       cam.yaw += d * Math.min(1, dt * 1.6);
@@ -1945,6 +2046,21 @@ function frame(nowMs) {
     const kc = 1 - Math.exp(-dt * 4);
     cam.pitch += (cam.pitchT - cam.pitch) * kc; cam.dist += (cam.distT - cam.dist) * kc;
     placeCamera(cam.dist, cam.pitch);
+    // aiming a firearm: the camera slides over the right shoulder and zooms in
+    aimK += ((aiming() ? 1 : 0) - aimK) * (1 - Math.exp(-dt * 10));
+    if (aimK > 0.002) {
+      const lookN = tmpV.clone(), sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw), p = Math.max(-0.7, Math.min(1.0, cam.pitch));
+      const piv = new THREE.Vector3(hx + cy * 0.55, hy + 1.55, hz - sy * 0.55);
+      const back = new THREE.Vector3(sy * Math.cos(p), Math.sin(p), cy * Math.cos(p));
+      const pos = piv.clone().addScaledVector(back, 2.3);
+      const g = heightAt(pos.x, pos.z);
+      if (g !== null && pos.y < g + 0.5) pos.y = g + 0.5;
+      camera.position.lerp(pos, aimK);
+      camera.lookAt(lookN.lerp(piv.clone().addScaledVector(back, -20), aimK));
+    }
+    const fovT = cfg.fov * (1 - 0.28 * aimK);
+    if (Math.abs(camera.fov - fovT) > 0.01) { camera.fov = fovT; camera.updateProjectionMatrix(); }
+    $('cross').classList.toggle('on', aimK > 0.6);
     if (shake > 0) { shake = Math.max(0, shake - dt); camera.position.x += (Math.random() - 0.5) * shake * 0.6 * cfg.shake; camera.position.y += (Math.random() - 0.5) * shake * 0.6 * cfg.shake; }
   }
   waterMat.uniforms.uCam.value.copy(camera.position);
@@ -2029,6 +2145,7 @@ function frame(nowMs) {
   updateFireflies(now, hh.x, hh.z, dt);
   autoTune(dt);
   saver.tick();
+  updateTracers(dt);
 
   if (mapOpen) { mapTimer += dt; if (mapTimer > 1) { mapTimer = 0; worker.postMessage({ type: 'minimap', size: 120, scale: 6 }); } }
   $('coords').textContent = `${Math.round(hx)}, ${Math.round(hz)} · ${day > 0.5 ? 'день' : 'ночь'}`;
