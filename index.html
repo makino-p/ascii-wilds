@@ -117,6 +117,45 @@
   body.touch #prof { top: auto; bottom: 24px; left: 12px; right: auto; font-size: 9px; }
   .snote { margin-top: 8px; color: #5d7c72; font-size: 11px; }
   #bSet { right: 380px; }
+  /* weapon menu (G): a buy-menu style grid of tiles, one column per category */
+  #arsenal { position: fixed; inset: 0; z-index: 25; display: none; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, rgba(6,12,14,.86), rgba(1,3,4,.96)); }
+  #arsenal.on { display: flex; }
+  .abox { width: min(1180px, 96vw); max-height: 96vh; overflow: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 10px; }
+  .ahead { display: flex; align-items: baseline; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  .ahead b { font-size: 20px; letter-spacing: .4em; color: #fff; }
+  .ahead span { flex: 1; color: #7fa89a; font-size: 11px; letter-spacing: .05em; }
+  .ahead button { background: transparent; color: #cfeee2; border: 1px solid var(--line); font: 14px inherit; font-family: inherit; padding: 2px 10px; cursor: pointer; }
+  .amain { display: flex; gap: 12px; min-height: 0; }
+  #aCols { flex: 1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+  .acol { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 4px; border: 1px solid transparent; }
+  .acol.pick { border-color: #8fe0be; background: rgba(143,224,190,.06); }
+  .acol h4 { margin: 0 0 2px; font-size: 11px; letter-spacing: .25em; color: #8fe0be; display: flex; gap: 8px; }
+  .acol h4 i { font-style: normal; color: #04100c; background: #8fe0be; padding: 0 5px; letter-spacing: 0; }
+  .tile { position: relative; display: block; width: 100%; text-align: left; padding: 4px 6px 5px; cursor: pointer;
+    background: linear-gradient(180deg, rgba(40,52,58,.78), rgba(16,22,26,.86)); border: 1px solid rgba(160,190,200,.16);
+    color: #e8f2ee; font-family: inherit; transition: background .12s, border-color .12s; }
+  .tile:hover, .tile.hov { background: linear-gradient(180deg, rgba(70,94,100,.9), rgba(28,40,44,.92)); border-color: rgba(200,240,225,.5); }
+  .tile.cur { border-color: #ffd25a; box-shadow: inset 0 0 0 1px rgba(255,210,90,.45); }
+  .tile .k { position: absolute; left: 5px; top: 3px; font-size: 10px; color: #9fb6ae; }
+  .tile .own { position: absolute; right: 5px; top: 3px; font-size: 9px; color: #7fa89a; letter-spacing: .05em; }
+  .tile img { display: block; width: 100%; aspect-ratio: 3 / 1; max-height: calc((96vh - 120px) / 8 - 34px); min-height: 22px; object-fit: contain; margin: 9px 0 1px; }
+  .tile b { display: block; font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #aInfo { width: 270px; flex: none; border: 1px solid var(--line); background: rgba(4,10,12,.8); padding: 12px; font-size: 11px; }
+  #aInfo img { width: 100%; aspect-ratio: 3 / 1; object-fit: contain; }
+  #aInfo h3 { margin: 6px 0 2px; font-size: 16px; letter-spacing: .12em; }
+  #aInfo .cat { color: #7fa89a; letter-spacing: .15em; font-size: 10px; }
+  .stat { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+  .stat span { width: 92px; color: #9fb6ae; } .stat em { width: 44px; text-align: right; font-style: normal; color: #fff; }
+  .stat i { flex: 1; height: 5px; background: rgba(255,255,255,.08); position: relative; }
+  .stat i u { position: absolute; left: 0; top: 0; bottom: 0; background: #8fe0be; box-shadow: 0 0 6px rgba(143,224,190,.6); }
+  #aInfo p { margin: 10px 0 0; color: #cfeee2; line-height: 1.5; } #aInfo p small { color: #7fa89a; }
+  @media (max-width: 820px), (max-height: 520px) {
+    .abox { max-height: 100vh; overflow: auto; padding: 8px 0; }
+    .amain { flex-direction: column; } #aInfo { width: auto; }
+    #aCols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tile img { margin-top: 8px; }
+  }
   #tags { position: fixed; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
   .tag { position: absolute; left: 0; top: 0; font-size: 11px; letter-spacing: .08em; color: #fff; white-space: nowrap;
     text-shadow: 0 0 4px #000, 0 0 8px rgba(143,224,190,.6); }
@@ -245,13 +284,13 @@
   <div id="help">WASD / стрелки — идти       мышь — камера (курсор захвачен)
 Shift — бег (×2)             Пробел — прыжок, Shift+Пробел — прыжок ×2
 Пробел в воздухе — взмах плаща, удерживать — парить (нужен крылатый свет)
-ПКМ / J — быстрый удар (3 подряд — комбо)   ЛКМ / U — тяжёлый удар
+ПКМ / J — быстрый удар (3 подряд — комбо)   ЛКМ / U — тяжёлый удар   G — арсенал (любое оружие)
 E — особый приём оружия   Q / колёсико (держать) — блок   K — перекат   C — сесть / встать
 V — вид камеры   колесо — зум   X — дракон (атакует только вызвавшего)
-1–5 или R — оружие (последнее — огнестрельное)   Z — облик героя
-С ружьём/пистолетом: ЛКМ (держать) — прицел, ПКМ / J — выстрел, U — удар прикладом, E — особый выстрел
+1–5 — клинки / тяжёлое / древковое / парное / огнестрел   R — следующее   Z — облик
+С огнестрелом: ПКМ (держать) — прицел, ЛКМ / J — выстрел, U — удар прикладом, E — особый выстрел
 T — день (солнце) / ночь (луна)   N — звук   M — карта
-G — качество   O — настройки графики   F — экран   Esc — меню</div>
+P — качество   O — настройки графики   F — экран   Esc — меню</div>
 </div>
 <div id="pause">НАЖМИТЕ, ЧТОБЫ ПРОДОЛЖИТЬ<small>мышь — камера · правая кнопка — удар · Esc ещё раз — меню героя</small></div>
 <div id="map"><div><canvas id="mapc"></canvas></div></div>
@@ -274,6 +313,10 @@ G — качество   O — настройки графики   F — экр�
 <div id="players"></div>
 <div id="parry"></div>
 <div id="cross"><i></i><b></b></div>
+<div id="arsenal"><div class="abox">
+  <div class="ahead"><b>АРСЕНАЛ</b><span id="aHint">Любое оружие любому герою. Клик по оружию, или цифра категории, потом номер оружия. G / Esc — закрыть. В бою 1–5 выбирают последнее оружие из категории.</span><button id="aClose">✕</button></div>
+  <div class="amain"><div id="aCols"></div><div id="aInfo"></div></div>
+</div></div>
 
 <div id="touch">
   <div id="stick"><i></i></div>
@@ -305,6 +348,6 @@ G — качество   O — настройки графики   F — экр�
   <div id="err"></div>
 </div>
 <script src="js/vendor/photon-realtime.js?v=260"></script>
-<script type="module" src="js/main.js?v=310"></script>
+<script type="module" src="js/main.js?v=320"></script>
 </body>
 </html>

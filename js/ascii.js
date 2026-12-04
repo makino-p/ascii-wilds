@@ -13,7 +13,7 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
-export const RAMP = " .,:-=+*oxe%#&@M";
+export const RAMP = " .'`,:;-~=+*ox%e#&8@M";   // 21 steps: finer shading between dark and bright
 export const EDGES = "|\\-/";
 export const WATER = " .-~=oO0@";
 export const GLYPHS = RAMP + EDGES + WATER;

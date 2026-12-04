@@ -37,6 +37,25 @@ GUNS = {0: (1.0, 2.2, 0.95), 1: (1.0, 2.4, 0.9), 2: (1.0, 2.0, 1.02), 3: (1.0, 3
         4: (1.0, 2.4, 0.92), 5: (1.0, 2.4, 0.97), 6: (1.0, 2.2, 1.0)}
 for _h, _g in GUNS.items():
     WEAPONS[_h].append(_g)
+# one shared arsenal: any hero may take any weapon. Global index -> (origin hero, index in its list);
+# the order (heroes 0..6, each hero's list in order) must match ARSENAL in js/heroes.js
+ARSENAL = [(_h, _i) for _h in sorted(MOVES) for _i in range(len(MOVES[_h]))]
+HOME = {_h: ARSENAL.index((_h, 0)) for _h in MOVES}
+
+
+def arsenal_info():
+    """JSON for the weapon menu: name, damage, reach, speed and special move of every weapon."""
+    import json
+    out = []
+    for o, i in ARSENAL:
+        m = MOVES[o][i]
+        lt, sp = m["light"], m["special"]
+        ex = lt[5]
+        pel = ex.get("pellets", 1)
+        out.append({"name": m["name"], "dmg": lt[3] * pel, "heavy": m["heavy"][3], "reach": lt[1],
+                    "rate": round(1.0 / (lt[0] * WEAPONS[o][i][0]), 2), "move": WEAPONS[o][i][2],
+                    "special": sp[5].get("label", ""), "gun": bool(ex.get("gun")), "two": (o, i) in TWO_HANDED})
+    return json.dumps(out, ensure_ascii=False)
 
 
 class Game:
@@ -212,7 +231,7 @@ class Game:
         sprint = bool(int(held) & 1)
         want_block = bool(int(held) & 2)
         jump_held = bool(int(held) & 4)
-        self.aiming = bool(int(held) & 8) and MOVES[self.hero][self.weapon]["light"][5].get("gun", False)
+        self.aiming = bool(int(held) & 8) and self._moves()["light"][5].get("gun", False)
         if others is not None:
             try:
                 o = list(others)
@@ -230,9 +249,9 @@ class Game:
                 if e.startswith("hero:"):
                     self.hero = int(e[5:]) % len(HEROES)
                     h = HEROES[self.hero]
-                    self.weapon %= len(WEAPONS[self.hero])
+                    self.weapon %= len(ARSENAL)
                 elif e.startswith("weapon:"):
-                    self.weapon = int(e[7:]) % len(WEAPONS[self.hero])
+                    self.weapon = int(e[7:]) % len(ARSENAL)
                 elif e.startswith("face:"):
                     a_, p_ = e[5:].split(":")
                     self.aim_yaw, self.aim_pitch = float(a_), max(-1.2, min(1.2, float(p_)))
@@ -314,7 +333,7 @@ class Game:
         m = math.hypot(mx, mz)
         if m > 1.0:
             mx, mz, m = mx / m, mz / m, 1.0
-        wdur, wreach, wspeed = WEAPONS[self.hero][self.weapon]
+        wdur, wreach, wspeed = WEAPONS[ARSENAL[self.weapon][0]][ARSENAL[self.weapon][1]]
         speed = h["speed"] * wspeed * (SPRINT if sprint and not self.blocking else 1.0)
         if self.gliding:
             speed *= 1.5            # soaring with the cape open
@@ -570,10 +589,14 @@ class Game:
         self.stamina = max(0.0, self.stamina - amount)
         self.stam_idle = 0.0
 
+    def _moves(self):
+        o, i = ARSENAL[self.weapon % len(ARSENAL)]
+        return MOVES[o][i]
+
     def _start_move(self, kind, aim=None):
         if self.down_t >= 0 or self.stun_t > 0 or self.dodge_t >= 0:
             return
-        tab = MOVES[self.hero][self.weapon]
+        tab = self._moves()
         dur, reach, arc, dmg, cost, extra = tab[kind]
         if self.stamina < cost * 0.5:
             self.cues.append("tired")
@@ -748,7 +771,7 @@ class Game:
             facing = (tx * math.sin(self.yaw) + tz * math.cos(self.yaw)) / tl
             if facing > 0.25:
                 red, window = BLOCK[self.hero]
-                if (self.hero, self.weapon) in TWO_HANDED:
+                if ARSENAL[self.weapon] in TWO_HANDED:
                     red = min(red, 0.7)
                 if self.block_t <= window:
                     self.cues.append("perfect:" + attacker)

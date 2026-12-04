@@ -2,6 +2,7 @@
 // Everything is built from three.js primitives; the ASCII pass turns the
 // shaded surfaces into dense characters.
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const mats = {};
 function mat(hex, opt = {}) {
@@ -9,26 +10,46 @@ function mat(hex, opt = {}) {
   if (!mats[k]) {
     // metals get only a little metalness: there is no environment map at night
     const c = new THREE.Color(hex);
+    // with the sky environment map (setHeroEnv) metals really reflect, so they keep most of their metalness
     mats[k] = new THREE.MeshStandardMaterial({
-      color: c, roughness: Math.max(0.45, opt.rough ?? 0.65), metalness: Math.min(0.3, opt.metal ?? 0.0),
+      color: c, roughness: Math.max(0.3, opt.rough ?? 0.65), metalness: Math.min(0.75, opt.metal ?? 0.0),
       flatShading: opt.flat ?? false, emissive: opt.emissive ?? c.clone().multiplyScalar(0.07),
       emissiveIntensity: opt.ei ?? 1, side: opt.side ?? THREE.FrontSide,
     });
   }
+  if (heroEnv.tex && !mats[k].envMap) { mats[k].envMap = heroEnv.tex; mats[k].envMapIntensity = heroEnv.k; }
   return mats[k];
+}
+// sky reflections on armour, blades and buckles (a small prefiltered gradient sky from main.js)
+const heroEnv = { tex: null, k: 1 };
+export function setHeroEnv(tex, k) {
+  heroEnv.tex = tex; heroEnv.k = k;
+  for (const m of Object.values(mats)) {
+    const metal = m.metalness > 0.2;
+    if (m.envMap !== tex) { m.envMap = tex; m.needsUpdate = true; }
+    m.envMapIntensity = k * (metal ? 1 : 0.35);
+  }
 }
 
 function mesh(geo, m, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
   const o = new THREE.Mesh(geo, m);
   o.position.set(x, y, z);
   o.rotation.set(rx, ry, rz);
-  o.castShadow = false;
+  o.castShadow = true; o.receiveShadow = true;
   return o;
 }
-const cyl = (rt, rb, h, seg = 12, open = false) => new THREE.CylinderGeometry(rt, rb, h, seg, 1, open);
-const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
-const sph = (r, ws = 14, hs = 10, ps = 0, pl = Math.PI * 2, ts = 0, tl = Math.PI) =>
-  new THREE.SphereGeometry(r, ws, hs, ps, pl, ts, tl);
+// more segments everywhere: rounder limbs, helmets and hats; boxes get bevelled edges like real plates and wood
+const DETAIL = 1.7;
+const geoCache = new Map();
+const cached = (k, f) => { let g = geoCache.get(k); if (!g) geoCache.set(k, g = f()); return g; };
+const cyl = (rt, rb, h, seg = 12, open = false) => cached(`c${rt},${rb},${h},${seg},${open}`, () =>
+  new THREE.CylinderGeometry(rt, rb, h, Math.max(6, Math.round(seg * DETAIL)), Math.max(1, Math.round(h / Math.max(rt, rb, 0.02) / 3)), open));
+const box = (w, h, d) => cached(`b${w},${h},${d}`, () => {
+  const m = Math.min(w, h, d);
+  return m < 0.012 ? new THREE.BoxGeometry(w, h, d) : new RoundedBoxGeometry(w, h, d, 2, Math.min(m * 0.3, 0.025));
+});
+const sph = (r, ws = 14, hs = 10, ps = 0, pl = Math.PI * 2, ts = 0, tl = Math.PI) => cached(`s${r},${ws},${hs},${ps},${pl},${ts},${tl}`, () =>
+  new THREE.SphereGeometry(r, Math.max(6, Math.round(ws * DETAIL)), Math.max(4, Math.round(hs * DETAIL)), ps, pl, ts, tl));
 const group = (x = 0, y = 0, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); return g; };
 
 // segment hanging down from a joint: returns joint group, content offset so the
@@ -381,7 +402,7 @@ export const WEAPONS = {
     { name: 'Танэгасима', build: tanegashima, gun: 'rifle' },
   ],
   knight: [
-    { name: 'Меч', build: longsword },
+    { name: 'Длинный меч', build: longsword },
     { name: 'Секира', build: battleAxe },
     { name: 'Боевой молот', build: warhammer, heavy: true },
     { name: 'Алебарда', build: halberd, pole: true, spin: true },
@@ -400,8 +421,8 @@ export const WEAPONS = {
     { name: 'Огненное копьё', build: fireLance, gun: 'lance', pole: true },
   ],
   viking: [
-    { name: 'Топор и щит', build: () => handAxe(1.1) },
-    { name: 'Меч и щит', build: () => { const g = longsword(); g.scale.setScalar(0.82); return g; }, spin: true },
+    { name: 'Бородатый топор', build: () => handAxe(1.1) },
+    { name: 'Меч викинга', build: () => { const g = longsword(); g.scale.setScalar(0.82); return g; }, spin: true },
     { name: 'Датская секира', build: daneAxe, heavy: true },
     { name: 'Северный мушкетон', build: blunderbuss, gun: 'rifle', heavy: true },
   ],
@@ -984,10 +1005,26 @@ export function buildHero(idx, skin = 0) {
   return R;
 }
 
-// attach weapon #idx to the rig (removes the previous one)
+// one shared arsenal: every hero can take any weapon. Order = heroes in HERO_LIST order, each list in order
+// (must match ARSENAL in game/logic.py). cat: 0 blades, 1 heavy, 2 polearms, 3 paired, 4 firearms
+export const CATS = ['Клинки', 'Тяжёлое', 'Древковое', 'Парное', 'Огнестрел'];
+const CAT_OF = {
+  'Катана': 0, 'Длинный меч': 0, 'Ниндзято': 0, 'Костяной нож': 0, 'Сабля': 0, 'Тесак': 0, 'Бородатый топор': 0, 'Меч викинга': 0,
+  'Нодати': 1, 'Секира': 1, 'Боевой молот': 1, 'Датская секира': 1,
+  'Нагината': 2, 'Алебарда': 2, 'Кусаригама': 2, 'Шест бо': 2, 'Посох с кольцами': 2, 'Посох духов': 2,
+  'Два клинка': 3, 'Два танто': 3, 'Кулаки': 3, 'Два топорика': 3, 'Две сабли': 3,
+};
+export const ARSENAL = [];
+export const HOME = {};          // hero key -> global index of its first weapon
+for (const [key, list] of Object.entries(WEAPONS)) {
+  HOME[key] = ARSENAL.length;
+  list.forEach((w, i) => ARSENAL.push(Object.assign(w, { owner: key, local: i, cat: w.gun ? 4 : (CAT_OF[w.name] ?? 0), id: ARSENAL.length })));
+}
+
+// attach weapon #idx (global arsenal index) to the rig (removes the previous one)
 export function equip(R, idx) {
-  const list = WEAPONS[R.kind];
-  const w = list[idx % list.length];
+  idx = ((idx | 0) % ARSENAL.length + ARSENAL.length) % ARSENAL.length;
+  const w = ARSENAL[idx];
   for (const o of [R.weapon, R.offhand]) if (o && o.parent) o.parent.remove(o);
   const g = w.build();
   // polearms are gripped near the middle, swords at the hilt
@@ -1003,9 +1040,9 @@ export function equip(R, idx) {
     R.lHand.add(o);
     R.offhand = o;
   }
-  if (R.shield) R.shield.visible = !w.pole && !w.heavy && !w.dual;
+  if (R.shield) R.shield.visible = !w.pole && !w.heavy && !w.dual && !w.gun;
   R.weaponInfo = w;
-  R.weaponIdx = idx % list.length;
+  R.weaponIdx = idx;
   return w;
 }
 

@@ -5,20 +5,20 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { FinalPass } from './post.js?v=310';
-import { Profiler } from './profiler.js?v=310';
-import { Story } from './story.js?v=310';
+import { FinalPass } from './post.js?v=320';
+import { Profiler } from './profiler.js?v=320';
+import { Story } from './story.js?v=320';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { AsciiPass, makeAtlas } from './ascii.js?v=310';
-import { Sound } from './audio.js?v=310';
-import { Dragon } from './dragon.js?v=310';
-import { Clouds } from './clouds.js?v=310';
-import { Net } from './net.js?v=310';
-import { Campfire } from './campfire.js?v=310';
-import { buildHero, HERO_LIST, animate, equip, WEAPONS } from './heroes.js?v=310';
-import { Save } from './save.js?v=310';
+import { AsciiPass, makeAtlas } from './ascii.js?v=320';
+import { Sound } from './audio.js?v=320';
+import { Dragon } from './dragon.js?v=320';
+import { Clouds } from './clouds.js?v=320';
+import { Net } from './net.js?v=320';
+import { Campfire } from './campfire.js?v=320';
+import { buildHero, HERO_LIST, animate, equip, WEAPONS, ARSENAL, CATS, HOME, setHeroEnv } from './heroes.js?v=320';
+import { Save } from './save.js?v=320';
 
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 const CHUNK = 32;
 let BASE_R = 4;              // chunks of terrain/trees around the hero (by quality)
 const GRASS_DIST = 46;       // metres: grass chunks closer than this
@@ -29,9 +29,9 @@ const sound = new Sound();
 window.AW = { sound };
 // quality presets – 'low' drops trees and wind completely (for weak integrated GPUs)
 const QUALITY = [
-  { name: 'высокое', cellIdx: 1, grass: 1.0, dpr: 1.5, msaa: 4, lights: 2, trees: true, wind: true, baseR: 4, bloom: 1.0, bloomOn: true, bloomMode: 'quality', fireflies: 110, clouds: 45, scale: 1.0 },
-  { name: 'среднее', cellIdx: 2, grass: 0.7, dpr: 1.0, msaa: 0, lights: 0, trees: true, wind: true, baseR: 3, bloom: 0.5, bloomOn: true, bloomMode: 'fast', fireflies: 70, clouds: 32, scale: 0.85 },
-  { name: 'низкое', cellIdx: 3, grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, bloomOn: true, bloomMode: 'fast', fireflies: 35, clouds: 18, scale: 0.7 },
+  { name: 'высокое', cellIdx: 1, grass: 1.0, dpr: 1.5, msaa: 4, lights: 2, trees: true, wind: true, baseR: 4, bloom: 1.0, bloomOn: true, bloomMode: 'quality', fireflies: 110, clouds: 45, scale: 1.0, shadows: 2048, detail: true },
+  { name: 'среднее', cellIdx: 2, grass: 0.7, dpr: 1.0, msaa: 0, lights: 0, trees: true, wind: true, baseR: 3, bloom: 0.5, bloomOn: true, bloomMode: 'fast', fireflies: 70, clouds: 32, scale: 0.85, shadows: 1024, detail: true },
+  { name: 'низкое', cellIdx: 3, grass: 0.45, dpr: 1.0, msaa: 0, lights: 0, trees: false, wind: false, baseR: 3, bloom: 0.5, bloomOn: true, bloomMode: 'fast', fireflies: 35, clouds: 18, scale: 0.7, shadows: 0, detail: false },
 ];
 const CELLS = [[3, 6], [4, 7], [5, 9], [6, 10], [7, 12], [8, 14]];   // character cell sizes (px)
 // the preset plus the player's own tweaks from the settings panel (O)
@@ -51,7 +51,8 @@ const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) {
   document.body.classList.add('touch');
-  $('help').textContent = 'левая половина — джойстик (до края — бег)\nправая — повернуть камеру\n⚔ удар  ✸ тяжёлый  ✦ приём  🛡 блок (держать)\n↺ перекат  ⤒ прыжок  ⚒ оружие  🐉 дракон  ⤓ сесть\n◎ вид камеры   ☾ день/ночь   M карта   ≡ герой';
+  $('aHint').textContent = 'Любое оружие любому герою — нажмите на плитку. Список прокручивается.';
+  $('help').textContent = 'левая половина — джойстик (до края — бег)\nправая — повернуть камеру\n⚔ удар  ✸ тяжёлый  ✦ приём  🛡 блок (держать)\n↺ перекат  ⤒ прыжок  ⚒ арсенал  🐉 дракон  ⤓ сесть\n◎ вид камеры   ☾ день/ночь   M карта   ≡ герой';
   document.querySelector('.keys').textContent = '‹ › — выбор героя, затем «Начать»';
 }
 // saved progress: localStorage, plus Telegram CloudStorage when opened as a Telegram Mini App
@@ -72,6 +73,10 @@ const fail = (e) => { console.error(e); $('err').textContent = 'Ошибка: ' 
 // =================================================================== renderer
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setClearColor(0x000000, 0);
+// real sun / moon shadows; the map is drawn once per frame by the scene pass (the scene is rendered twice)
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;
 $('stage').appendChild(renderer.domElement);
 renderer.info.autoReset = false;      // the composer renders many times per frame; reset once per frame
 const prof = new Profiler(renderer.getContext());
@@ -106,6 +111,7 @@ class ScenePass extends Pass {
     const ac = r.autoClear;
     r.autoClear = false;
     camera.layers.set(0);
+    r.shadowMap.needsUpdate = sun.castShadow;
     r.setRenderTarget(this.rt); r.setClearColor(0x000000, 0); r.clear();
     prof.begin('meshes'); r.render(scene, camera); prof.end();
     prof.begin('strokes');
@@ -185,6 +191,16 @@ function applyQuality() {
     if (e.grass) setGrassRange(e.grass);
     if (e.base) e.base.traverse((o) => { if (o.userData.tree) o.visible = q.trees; });
   }
+  const sz = q.shadows | 0;
+  sun.castShadow = sz > 0;
+  if (sz && sun.shadow.mapSize.x !== sz) {
+    sun.shadow.mapSize.set(sz, sz);
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  }
+  shadowU.uShadowTexel.value = 1 / (sz || 1024);
+  detailK.value = q.detail ? 1 : 0;
+  heroEnvK = -1;
+  for (const e of chunks.values()) if (e.base) e.base.traverse((o) => { if (o.userData.canopy) o.visible = q.trees && leafMat.visible; });
   grassMat.uniforms.uSway.value = q.wind ? 1 : 0;
   leafMat.uniforms.uSway.value = q.wind ? 0.22 : 0;
   lanternLights.forEach((l, i) => { l.visible = i < q.lights; });
@@ -279,7 +295,9 @@ function updateSeason(dt) {
   const u = shared.uSeason.value, k = 1 - Math.exp(-dt * 1.2);    // ~2–3 s cross-fade
   u.x += (seasonW.x - u.x) * k; u.y += (seasonW.y - u.y) * k; u.z += (seasonW.z - u.z) * k; u.w += (seasonW.w - u.w) * k;
   // deep winter: grass and foliage are not drawn at all (also saves their whole cost)
-  grassMat.visible = leafMat.visible = u.w < 0.97;
+  const leafy = u.w < 0.97;
+  if (leafMat.visible !== leafy) for (const e of chunks.values()) if (e.base) e.base.traverse((o) => { if (o.userData.canopy) o.visible = leafy && cfg.trees; });
+  grassMat.visible = leafMat.visible = leafy;
   fireflies.visible = u.w < 0.5;
 }
 
@@ -333,12 +351,59 @@ function updateGrassClear() {
   for (const c of story.clearings()) if (c.y !== null) add(c.x, c.z, c.r0 || 1.25);
   for (let i = n; i < 8; i++) L[i].set(0, 0, 0, 0);
 }
+const shadowU = { uShadowMap: { value: null }, uShadowM: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 }, uShadowTexel: { value: 1 / 2048 } };
+
+// ---- surface detail: fine relief and colour grain on ground, rocks, bark (adds texture the ASCII ramp can show)
+const DETAIL_GLSL = /* glsl */`
+  float dH(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+  float dN(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(dH(i), dH(i + vec3(1,0,0)), f.x), mix(dH(i + vec3(0,1,0)), dH(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(dH(i + vec3(0,0,1)), dH(i + vec3(1,0,1)), f.x), mix(dH(i + vec3(0,1,1)), dH(i + vec3(1,1,1)), f.x), f.y), f.z); }
+  float dF(vec3 p){ return dN(p) * 0.55 + dN(p * 2.13 + 7.1) * 0.3 + dN(p * 4.37 + 1.9) * 0.15; }`;
+const detailK = { value: 1 };
+// kind: 0 ground (soil grain, pebbles, ruts), 1 rock (cracks, lichen-like blotches), 2 bark (vertical fibres)
+function detailed(mat, kind) {
+  const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey ? mat.customProgramCacheKey.bind(mat) : () => '';
+  mat.onBeforeCompile = (sh, r) => {
+    if (prev) prev(sh, r);
+    sh.uniforms.uDetail = detailK;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    const scale = ['vec3(2.2, 2.2, 2.2)', 'vec3(3.0, 3.0, 3.0)', 'vec3(6.0, 0.7, 6.0)'][kind];
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP; uniform float uDetail;' + DETAIL_GLSL)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 dq = vWP * ${scale};
+        float dv = dF(dq), fadeD = uDetail * (1.0 - smoothstep(25.0, 60.0, length(vWP - cameraPosition)));
+        diffuseColor.rgb *= mix(1.0, ${['0.72 + 0.56 * dv', '0.66 + 0.62 * dv * dv + 0.1 * dN(dq * 0.25)', '0.6 + 0.8 * dv'][kind]}, fadeD);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        { vec3 e = vec3(0.07, 0.0, 0.0);
+          vec3 g = vec3(dF(dq + e.xyy * ${scale}) - dv, dF(dq + e.yxy * ${scale}) - dv, dF(dq + e.yyx * ${scale}) - dv) / 0.07;
+          normal = normalize(normal - mat3(viewMatrix) * g * ${['0.05', '0.09', '0.06'][kind]} * fadeD); }`);
+  };
+  mat.customProgramCacheKey = () => prevKey() + 'detail' + kind;
+  return mat;
+}
 // strokes: grass, flowers and foliage – raw thin lines (alpha 0 = no ASCII)
 function strokeMaterial(sway, push) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...shared, uSway: { value: sway }, uPush: { value: push }, uTrample: { value: trTex }, uClear: clearU },
+    uniforms: { ...shared, uSway: { value: sway }, uPush: { value: push }, uTrample: { value: trTex }, uClear: clearU, ...shadowU },
     vertexShader: /* glsl */`
+      #include <packing>
       attribute vec4 acol;
+      uniform sampler2D uShadowMap; uniform mat4 uShadowM; uniform float uShadowOn, uShadowTexel;
+      // blades and leaves in the shadow of trees, heroes and rocks (sun or moon), 4 soft taps
+      float bladeLight(vec3 p){
+        if (uShadowOn < 0.5) return 1.0;
+        vec4 sc = uShadowM * vec4(p, 1.0);
+        vec3 sp = sc.xyz / sc.w;
+        if (sp.x < 0.0 || sp.x > 1.0 || sp.y < 0.0 || sp.y > 1.0 || sp.z > 1.0) return 1.0;
+        float k = 0.0;
+        for (int i = 0; i < 4; i++) {
+          vec2 o = vec2(float(i - (i / 2) * 2) - 0.5, float(i / 2) - 0.5) * uShadowTexel * 1.5;
+          k += step(sp.z - 0.0025, unpackRGBAToDepth(texture2D(uShadowMap, sp.xy + o)));
+        }
+        return k * 0.25;
+      }
       uniform float uTime, uSway, uPush, uDay;
       uniform vec3 uHero;
       uniform sampler2D uTrample;
@@ -389,6 +454,7 @@ function strokeMaterial(sway, push) {
         // moonlight glint travelling with the gusts across the meadow
         float glint = pow(max(wave, 0.0), 6.0) * big * w * uSway;
         vec3 c = seasonVeg(acol.rgb, floor(p.xz * 2.3 + p.y), mix(0.1, 0.32, leaf)) * (0.75 + gust * 0.5 * w) * (0.4 + 0.6 * sh) * (1.0 - ts * 0.35);
+        c *= mix(mix(0.38, 0.62, 1.0 - uPush), 1.0, bladeLight(p));
         c += vec3(0.25, 0.42, 0.42) * glint * (1.0 - uDay * 0.6);
         vCol = c * (1.0 + uDay * 0.9);
         vec4 mv = viewMatrix * vec4(p, 1.0);
@@ -404,7 +470,7 @@ function strokeMaterial(sway, push) {
 const grassMat = strokeMaterial(1.0, 1.0);
 const leafMat = strokeMaterial(0.22, 0.0);
 
-const terrainMat = seasonal(new THREE.MeshLambertMaterial({ vertexColors: true }), 0.75);
+const terrainMat = detailed(seasonal(new THREE.MeshLambertMaterial({ vertexColors: true }), 0.75), 0);
 const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true });
 
 const waterMat = new THREE.ShaderMaterial({
@@ -533,9 +599,62 @@ scene.add(moon);
 
 // =================================================================== lights
 const hemi = new THREE.HemisphereLight(0x3a5a7a, 0x050608, 0.55);
+const HEMI_DAY_SKY = new THREE.Color(0x9cc0e0), HEMI_DAY_GND = new THREE.Color(0x3a3324);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xbcd2ff, 1.9);
 scene.add(sun); scene.add(sun.target);
+{
+  const c = sun.shadow.camera;
+  c.left = -30; c.right = 30; c.top = 30; c.bottom = -30; c.near = 1; c.far = 150; c.updateProjectionMatrix();
+  c.layers.enable(2);                       // layer 2: invisible tree-crown shapes that only cast shadows
+  sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.035; sun.shadow.radius = 3;
+}
+const SHADOW_R = 30;
+function updateShadow(hh) {
+  const sz = sun.shadow.mapSize.x, step = (SHADOW_R * 2) / sz;
+  // snap the shadow box to whole texels so edges do not crawl while walking
+  const x = Math.round(hh.x / step) * step, y = Math.round(hh.y / step) * step, z = Math.round(hh.z / step) * step;
+  const dir = CEL.y < 0.12 ? tmpCel.copy(CEL).setY(0.12).normalize() : CEL;
+  sun.target.position.set(x, y, z);
+  sun.position.set(x, y, z).addScaledVector(dir, 70);
+  shadowU.uShadowOn.value = sun.castShadow && sun.shadow.map ? 1 : 0;
+  if (sun.shadow.map) { shadowU.uShadowMap.value = sun.shadow.map.texture; shadowU.uShadowM.value.copy(sun.shadow.matrix); }
+}
+const tmpCel = new THREE.Vector3();
+// meshes that should cast / receive shadows: lit materials on the main layer (skies, water, glows and FX excluded)
+function shadowSweep() {
+  for (const o of scene.children) {
+    if (o.userData._sh) continue;
+    o.userData._sh = 1;
+    o.traverse((m) => {
+      if (!m.isMesh || !(m.layers.mask & 1) || !m.material || m.userData.noShadow) return;
+      const mt = m.material;
+      if (!(mt.isMeshStandardMaterial || mt.isMeshLambertMaterial || mt.isMeshPhongMaterial)) return;
+      m.receiveShadow = true;
+      m.castShadow = !m.userData.noCast;
+    });
+  }
+}
+// sky reflections for armour and blades: a small prefiltered gradient sky
+const heroEnvTex = (() => {
+  const es = new THREE.Scene();
+  const geo = new THREE.SphereGeometry(10, 32, 16);
+  es.add(new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `varying vec3 vD; void main(){
+      float y = vD.y;
+      vec3 c = mix(vec3(0.20, 0.19, 0.17), vec3(0.62, 0.70, 0.78), smoothstep(-0.15, 0.05, y));
+      c = mix(c, vec3(0.25, 0.42, 0.75), smoothstep(0.1, 0.9, y));
+      c += vec3(2.4, 2.1, 1.6) * pow(max(dot(vD, normalize(vec3(0.5, 0.6, 0.4))), 0.0), 60.0);
+      gl_FragColor = vec4(c, 1.0); }`,
+  })));
+  const pm = new THREE.PMREMGenerator(renderer);
+  const t = pm.fromScene(es, 0.02).texture;
+  pm.dispose(); geo.dispose();
+  return t;
+})();
+let heroEnvK = -1;
 const rim = new THREE.DirectionalLight(0x6fe0ff, 0.9);       // cool rim light for crisp ASCII contours
 scene.add(rim); scene.add(rim.target);
 const lanternLights = [0, 1, 2, 3].map(() => { const l = new THREE.PointLight(0xffa347, 0, 11, 1.5); scene.add(l); return l; });
@@ -556,13 +675,19 @@ scene.add(heroLight);
 // =================================================================== geometry protos
 function seededRand(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
 const rockGeos = [0, 1, 2, 3].map((v) => {
-  const g = new THREE.IcosahedronGeometry(1, v % 2);
+  const g = new THREE.IcosahedronGeometry(1, 2 + (v % 2));
   const p = g.attributes.position;
   const hk = (x, y, z) => { const h = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + v * 3.1) * 43758.5453; return h - Math.floor(h); };
+  // smooth lumps (a few random bulges), then fine chips; flat-ish bottom so boulders sit in the ground
+  const bumps = Array.from({ length: 7 }, (_, i) => [new THREE.Vector3(hk(i, 1, 2) - 0.5, hk(i, 3, 4) - 0.3, hk(i, 5, 6) - 0.5).normalize(), 0.12 + hk(i, 7, 8) * 0.22]);
+  const q = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const k = 0.75 + hk(+x.toFixed(3), +y.toFixed(3), +z.toFixed(3)) * 0.45;   // same jitter for shared corners
-    p.setXYZ(i, x * k * (v === 2 ? 1.4 : 1), y * k * 0.72, z * k);
+    q.set(p.getX(i), p.getY(i), p.getZ(i)).normalize();
+    let k = 0.82;
+    for (const [d, a] of bumps) k += a * Math.pow(Math.max(0, q.dot(d)), 3);
+    k += (hk(+q.x.toFixed(3), +q.y.toFixed(3), +q.z.toFixed(3)) - 0.5) * 0.1;   // same jitter for shared corners
+    const y = q.y * k * 0.72;
+    p.setXYZ(i, q.x * k * (v === 2 ? 1.4 : 1), y < -0.25 ? -0.25 + (y + 0.25) * 0.3 : y, q.z * k);
   }
   g.computeVertexNormals();
   return g;
@@ -638,8 +763,10 @@ function updateCrystals(t) {
     m.position.y = m.userData.y + 0.7 + Math.sin(t * 2 + m.userData.ph) * 0.1;
   }
 }
+const canopyBlob = new THREE.OctahedronGeometry(1, 0);
+const canopyMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
 const protoGeos = new Set([lanternStone, lanternFire, logGeo, mushStem, mushCap, crystalGeo]);
-const barkMat = seasonal(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, emissive: 0x18100c }), 0);
+const barkMat = detailed(seasonal(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, emissive: 0x18100c }), 0), 2);
 
 // =================================================================== chunks
 const chunks = new Map();   // key -> { base, grass, reqBase, reqGrass, heights, x0, z0 }
@@ -657,7 +784,7 @@ const terrainIndex = (() => {
   return new THREE.BufferAttribute(idx, 1);
 })();
 // static props of a chunk are baked into a couple of merged meshes (2 draw calls instead of ~10)
-const propMat = seasonal(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true }), 0);
+const propMat = detailed(seasonal(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true }), 0), 1);
 const glowPropMat = new THREE.MeshBasicMaterial({ vertexColors: true });
 const _bc = new THREE.Color();
 function bakeInto(list, geo, matrix, color) {
@@ -678,7 +805,9 @@ function buildBase(c) {
   geo.setIndex(terrainIndex);
   geo.computeBoundingSphere();
   const g = new THREE.Group();
-  g.add(new THREE.Mesh(geo, terrainMat));
+  const tm = new THREE.Mesh(geo, terrainMat);
+  tm.userData.noCast = true;            // the ground only receives shadows
+  g.add(tm);
   // trees: every trunk/branch is unique (python skeleton) -> one merged mesh per chunk
   const T = c.trees, nt = T.length / 7;
   const pine = [];
@@ -760,6 +889,27 @@ function buildBase(c) {
     leaves.layers.set(1);
     leaves.matrixAutoUpdate = false;
     g.add(leaves);
+    if (cfg.shadows) {
+      // crowns cast shadows: leaf density on a 1.1 m grid -> small blobs on layer 2 (seen only by the shadow camera)
+      const L = c.leafPos, cell = 1.1, cnt = new Map();
+      for (let i = 0; i < L.length; i += 3) {
+        const k = Math.floor(L[i] / cell) + ',' + Math.floor(L[i + 1] / cell) + ',' + Math.floor(L[i + 2] / cell);
+        cnt.set(k, (cnt.get(k) || 0) + 1);
+      }
+      const parts = [];
+      for (const [k, n] of cnt) {
+        if (n < 2) continue;
+        const [i, j, l] = k.split(',').map(Number);
+        const r = Math.min(0.85, 0.5 + n * 0.03);
+        parts.push(canopyBlob.clone().scale(r, r * 0.8, r).translate((i + 0.5) * cell, (j + 0.5) * cell, (l + 0.5) * cell));
+      }
+      if (parts.length) {
+        const cm = new THREE.Mesh(mergeGeometries(parts), canopyMat);
+        cm.layers.set(2); cm.castShadow = true; cm.userData.tree = cm.userData.canopy = true; cm.userData.noShadow = true;
+        cm.visible = cfg.trees && leafMat.visible; cm.matrixAutoUpdate = false;
+        g.add(cm);
+      }
+    }
   }
   scene.add(g);
   return g;
@@ -871,7 +1021,21 @@ function updateChunks(px, pz) {
 // 7 heroes; a rig is only built when the hero is first shown (menu or play)
 const NH = HERO_LIST.length;
 const loadout = {
-  weapon: HERO_LIST.map((_, i) => store.get('aw3_w' + i, 0) % WEAPONS[HERO_LIST[i].key].length),
+  // global arsenal index per hero (older saves kept an index into the hero's own list)
+  weapon: HERO_LIST.map((H, i) => {
+    const g = store.get('aw3_g' + i, null);
+    if (g !== null) return ((g | 0) % ARSENAL.length + ARSENAL.length) % ARSENAL.length;
+    return HOME[H.key] + (store.get('aw3_w' + i, 0) % WEAPONS[H.key].length);
+  }),
+  // quick slots 1–5, one per arsenal category: the last weapon taken from it
+  slots: HERO_LIST.map((H, i) => {
+    const saved = store.get('aw3_sl' + i, null);
+    return CATS.map((_, c) => {
+      if (Array.isArray(saved) && ARSENAL[saved[c]] && ARSENAL[saved[c]].cat === c) return saved[c];
+      const own = ARSENAL.find((w) => w.cat === c && w.owner === H.key);
+      return (own || ARSENAL.find((w) => w.cat === c)).id;
+    });
+  }),
   skin: HERO_LIST.map((H, i) => store.get('aw3_s' + i, i === 1 ? store.get('aw3_armor', 0) : 0) % H.skins.length),
 };
 const heroes = new Array(NH).fill(null);
@@ -897,13 +1061,14 @@ function setSkin(i, sk) {
   updateLoadoutUI(); saveSoon();
 }
 function setWeapon(heroIdx, w) {
-  const list = WEAPONS[HERO_LIST[heroIdx].key];
-  loadout.weapon[heroIdx] = (w + list.length) % list.length; store.set('aw3_w' + heroIdx, loadout.weapon[heroIdx]);
-  equip(hero(heroIdx), loadout.weapon[heroIdx]);
+  const N = ARSENAL.length;
+  const g = loadout.weapon[heroIdx] = ((w | 0) % N + N) % N; store.set('aw3_g' + heroIdx, g);
+  const W = ARSENAL[g];
+  loadout.slots[heroIdx][W.cat] = g; store.set('aw3_sl' + heroIdx, loadout.slots[heroIdx]);
+  equip(hero(heroIdx), g);
   if (gameMode === 'play' && heroIdx === state.hero) {
-    pendingEvents.push('weapon:' + loadout.weapon[heroIdx]);
-    const W = list[loadout.weapon[heroIdx]];
-    toast(W.name + (W.gun ? (isTouch ? ' · ✸ прицел, ⚔ выстрел' : ' · ЛКМ — прицел, ПКМ — выстрел') : ''));
+    pendingEvents.push('weapon:' + g);
+    toast(W.name + (W.gun ? (isTouch ? ' · ✸ прицел, ⚔ выстрел' : ' · ПКМ — прицел, ЛКМ — выстрел') : ''));
     if (!W.gun) aimHeld = false;
   }
   updateLoadoutUI(); saveSoon();
@@ -924,6 +1089,7 @@ const myHue = store.get('aw3_hue', null) ?? (() => { const h = Math.random(); st
 const myFire = new Campfire(scene, myHue, true);
 myFire.root.visible = false;
 const clouds = new Clouds(scene, 45);
+clouds.mesh.userData._sh = 1;      // clouds cast no shadows
 const orbs = new Map();     // id -> { p, target }
 const OMAX = 24, OB = 10;
 const orbGeo = new THREE.BufferGeometry();
@@ -1279,6 +1445,7 @@ window.AW.ev = (e) => pendingEvents.push(e);
 window.AW.renderer = renderer;
 window.AW.heightAt = (x, z) => heightAt(x, z);
 window.AW.camera = camera;
+window.AW.gfx = () => ({ sun, scene, renderer, shadowU });
 let gameMode = 'loading';  // loading | menu | play
 let stepErrors = 0;
 let choice = store.get('aw3_hero', 0) % NH;
@@ -1294,6 +1461,7 @@ worker.onmessage = (ev) => {
   }
   else if (m.type === 'ready') {
     Object.assign(state, { x: m.x, y: m.y, z: m.z });
+    try { arsenalInfo = JSON.parse(m.arsenal); } catch (e) { arsenalInfo = []; }
     ready = true;
     setStatus('генерация мира…', 0.8);
     updateChunks(state.x, state.z);
@@ -1494,7 +1662,103 @@ function packState() {
   for (const o of orbs.values()) { if (o.local && n < 8) { a.push(o.p.x, o.p.y, o.p.z); n++; } }
   return a;
 }
-const curW = () => WEAPONS[HERO_LIST[state.hero].key][loadout.weapon[state.hero]] || {};
+const curW = () => ARSENAL[loadout.weapon[state.hero]] || {};
+
+// =================================================================== arsenal menu (G)
+// every weapon of every hero in one buy-menu style grid; pictures are rendered once from the real models
+let arsenalInfo = [], arsenalOpen = false, aCat = -1, aHover = -1;
+const thumbs = [];
+function weaponThumbs() {
+  if (thumbs.length) return thumbs;
+  const W = 300, H = 100;
+  const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4 });
+  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  const sc = new THREE.Scene();
+  sc.add(new THREE.HemisphereLight(0xffffff, 0x404850, 2.2));
+  const dl = new THREE.DirectionalLight(0xffffff, 2.6); dl.position.set(1, 2, 3); sc.add(dl);
+  const cam = new THREE.OrthographicCamera(-1.5, 1.5, 0.5, -0.5, 0.01, 20); cam.position.set(0, 0, 5);
+  const px = new Uint8Array(W * H * 4), cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H);
+  const prevRT = renderer.getRenderTarget(), prevClear = renderer.getClearAlpha(), prevCol = renderer.getClearColor(new THREE.Color());
+  renderer.setClearColor(0x000000, 0);
+  for (const w of ARSENAL) {
+    const g = w.build(), pivot = new THREE.Group();
+    pivot.add(g); g.rotation.set(0, 0, -Math.PI / 2); pivot.rotation.set(0.35, -0.25, 0);
+    if (w.dual) { const o = (w.off || w.build)(); o.rotation.set(0, 0, -Math.PI / 2); o.position.set(-0.12, -0.08, -0.1); pivot.add(o); }
+    pivot.traverse((o) => o.layers.enableAll());
+    sc.add(pivot); pivot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(pivot), size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+    const k = Math.min(2.7 / Math.max(size.x, 1e-3), 0.86 / Math.max(size.y, 1e-3));
+    pivot.scale.setScalar(k); pivot.position.copy(c).multiplyScalar(-k);
+    renderer.setRenderTarget(rt); renderer.clear(); renderer.render(sc, cam);
+    renderer.readRenderTargetPixels(rt, 0, 0, W, H, px);
+    for (let y = 0; y < H; y++) img.data.set(px.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);   // flip
+    ctx.putImageData(img, 0, 0);
+    thumbs.push(cv.toDataURL());
+    sc.remove(pivot);
+  }
+  renderer.setRenderTarget(prevRT); renderer.setClearColor(prevCol, prevClear);
+  rt.dispose();
+  return thumbs;
+}
+const heroName = (key) => (HERO_LIST.find((H) => H.key === key) || {}).name || '';
+function arsenalCols() { return CATS.map((_, c) => ARSENAL.filter((w) => w.cat === c)); }
+function buildArsenal() {
+  const T = weaponThumbs(), cur = loadout.weapon[state.hero], me = HERO_LIST[state.hero].key;
+  $('aCols').innerHTML = arsenalCols().map((list, c) => `<div class="acol${aCat === c ? ' pick' : ''}"><h4><i>${c + 1}</i>${CATS[c].toUpperCase()}</h4>` +
+    list.map((w, j) => `<button class="tile${w.id === cur ? ' cur' : ''}${w.id === aHover ? ' hov' : ''}" data-id="${w.id}"><span class="k">${j + 1}</span>` +
+      `<span class="own">${w.owner === me ? '★ ' : ''}${heroName(w.owner).toLowerCase()}</span><img src="${T[w.id]}" alt=""><b>${w.name}</b></button>`).join('') + '</div>').join('');
+  for (const b of $('aCols').querySelectorAll('.tile')) {
+    b.onmouseenter = () => { aHover = +b.dataset.id; arsenalDetails(aHover); };
+    b.onclick = () => pickArsenal(+b.dataset.id);
+  }
+  arsenalDetails(aHover >= 0 ? aHover : cur);
+}
+function arsenalDetails(id) {
+  const w = ARSENAL[id], st = arsenalInfo[id];
+  if (!w) return;
+  const melee = arsenalInfo.filter((x) => !x.gun);
+  const mx = (f, list = arsenalInfo) => Math.max(1e-6, ...list.map(f));
+  const bar = (label, v, max, txt) => `<div class="stat"><span>${label}</span><i><u style="width:${Math.round(100 * Math.min(1, v / max))}%"></u></i><em>${txt}</em></div>`;
+  let html = `<img src="${thumbs[id]}" alt=""><h3>${w.name}</h3><div class="cat">${CATS[w.cat].toUpperCase()} · родное оружие: ${heroName(w.owner)}</div>`;
+  if (st) {
+    html += bar('Урон', st.dmg, mx((x) => x.dmg), Math.round(st.dmg));
+    html += bar(st.gun ? 'Приклад' : 'Тяжёлый удар', st.heavy, mx((x) => x.heavy), Math.round(st.heavy));
+    html += bar(st.gun ? 'Выстрелов/с' : 'Ударов/с', st.rate, mx((x) => x.rate), st.rate.toFixed(1));
+    html += st.gun ? bar('Дальность', st.reach, mx((x) => x.reach), st.reach + ' м') : bar('Досягаемость', st.reach, mx((x) => x.reach, melee), st.reach + ' м');
+    html += bar('Подвижность', st.move - 0.8, 0.3, Math.round(st.move * 100) + '%');
+    html += `<p>✦ ${st.special || '—'}<br><small>${st.gun ? 'ПКМ — прицел, ЛКМ — выстрел, U — приклад' : st.two ? 'двуручное: щит не держит' : (w.dual ? 'парное' : 'одноручное')}</small></p>`;
+  }
+  $('aInfo').innerHTML = html;
+}
+function pickArsenal(id) {
+  setWeapon(state.hero, id);
+  closeArsenal();
+}
+function openArsenal() {
+  if (gameMode !== 'play') return;
+  if (arsenalOpen) { closeArsenal(); return; }
+  arsenalOpen = true; aCat = -1; aHover = -1; aimHeld = false;
+  if (document.pointerLockElement) document.exitPointerLock();
+  $('arsenal').classList.add('on'); $('pause').classList.remove('on');
+  buildArsenal();
+}
+function closeArsenal() {
+  if (!arsenalOpen) return;
+  arsenalOpen = false;
+  $('arsenal').classList.remove('on');
+  if (!isTouch) lockPointer();
+}
+function arsenalKey(e) {
+  if (e.code === 'Escape' || e.code === 'KeyG' || e.code === 'KeyB') { closeArsenal(); return; }
+  const d = /^(Digit|Numpad)([1-9])$/.exec(e.code);
+  if (!d) return;
+  const n = +d[2] - 1, cols = arsenalCols();
+  if (aCat < 0) { if (n < cols.length) { aCat = n; aHover = cols[n][0].id; buildArsenal(); } }
+  else if (n < cols[aCat].length) pickArsenal(cols[aCat][n].id);
+}
+$('aClose').onclick = () => closeArsenal();
+$('arsenal').addEventListener('click', (e) => { if (e.target.id === 'arsenal') closeArsenal(); });
 const heroMetal = () => HERO_LIST[state.hero].metal;
 function curSpin() { return state.actKind === 2 && curW().spin ? 1 : 0; }
 function curThrust() { return state.actKind === 2 && curW().thrust ? 1 : 0; }
@@ -1658,6 +1922,7 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (gameMode !== 'play') return;
+  if (arsenalOpen) { arsenalKey(e); return; }
   const map = { Space: 'jump', KeyK: 'dodge', KeyL: 'dodge' };
   if (map[e.code]) pendingEvents.push(map[e.code]);
   if (e.code === 'KeyJ') strike('light');
@@ -1669,12 +1934,13 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Tab') { e.preventDefault(); $('players').classList.toggle('on'); }
   if (e.code === 'KeyN') { sound.setMuted(!sound.muted); toast(sound.muted ? 'Звук выключен' : 'Звук включён'); }
   if (e.code === 'KeyV') setCamMode(cam.mode + 1);
-  if (/^Digit[1-5]$/.test(e.code)) setWeapon(state.hero, +e.code.slice(5) - 1);
+  if (/^Digit[1-5]$/.test(e.code)) setWeapon(state.hero, loadout.slots[state.hero][+e.code.slice(5) - 1]);
   if (e.code === 'KeyR') setWeapon(state.hero, loadout.weapon[state.hero] + 1);
   if (e.code === 'KeyZ') setSkin(state.hero, loadout.skin[state.hero] + 1);
   if (e.code === 'KeyM') toggleMap();
   if (e.code === 'KeyH') $('help').classList.toggle('hide');
-  if (e.code === 'KeyG') setQuality((quality + 1) % QUALITY.length);
+  if (e.code === 'KeyG' || e.code === 'KeyB') openArsenal();
+  if (e.code === 'KeyP') setQuality((quality + 1) % QUALITY.length);
   if (e.code === 'KeyO') toggleSettings();
   if (e.code === 'KeyF') { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); else document.exitFullscreen?.(); }
   if (e.code === 'Escape' && performance.now() - unlockedAt > 250) openMenu();   // first Esc only frees the cursor
@@ -1691,7 +1957,7 @@ function lockPointer() { if (!isTouch && canvas.requestPointerLock) { try { cons
 let unlockedAt = 0;
 document.addEventListener('pointerlockchange', () => {
   if (!locked()) unlockedAt = performance.now();
-  $('pause').classList.toggle('on', gameMode === 'play' && !locked() && !isTouch);
+  $('pause').classList.toggle('on', gameMode === 'play' && !locked() && !isTouch && !arsenalOpen);
 });
 $('pause').addEventListener('click', () => { if (gameMode === 'play') { lockPointer(); sound.start(); } });
 document.addEventListener('mousemove', (e) => {
@@ -1702,15 +1968,17 @@ document.addEventListener('mousemove', (e) => {
 });
 canvas.addEventListener('mousedown', (e) => {
   if (gameMode !== 'play') return;
-  if (e.button === 2) strike('light');                               // right button: quick strike
-  else if (e.button === 0) {
+  if (e.button === 2) {
+    if (curW().gun) aimHeld = true;                                   // right with a firearm: aim (hold)
+    else strike('light');                                              // right button: quick strike
+  } else if (e.button === 0) {
     if (!locked()) lockPointer();
-    else if (curW().gun) aimHeld = true;                              // left with a firearm: aim
+    else if (curW().gun) strike('light');                              // left with a firearm: fire
     else strike('heavy');                                              // left: heavy blow
   }
   else if (e.button === 1) { e.preventDefault(); mouseBlock = true; }  // middle: guard
 });
-canvas.addEventListener('mouseup', (e) => { if (e.button === 1) mouseBlock = false; if (e.button === 0) aimHeld = false; });
+canvas.addEventListener('mouseup', (e) => { if (e.button === 1) mouseBlock = false; if (e.button === 2) aimHeld = false; });
 let mouseBlock = false, touchBlock = false, touchJump = false, aimHeld = false, aimK = 0;
 function aiming() { return gameMode === 'play' && aimHeld && !!curW().gun && !state.down; }
 // attacks are aimed where the camera looks
@@ -1785,7 +2053,7 @@ touchBtn('bM', () => toggleMap());
 touchBtn('bE', () => openMenu());
 touchBtn('bH', () => $('help').classList.toggle('hide'));
 touchBtn('bV', () => setCamMode(cam.mode + 1));
-touchBtn('bW', () => setWeapon(state.hero, loadout.weapon[state.hero] + 1));
+touchBtn('bW', () => openArsenal());
 
 function moveInput() {
   let ix = 0, iy = 0;
@@ -1831,7 +2099,7 @@ function updateLoadoutUI() {
   $('hName').style.color = H.color;
   $('hDesc').textContent = H.desc;
     $('hDots').innerHTML = HERO_LIST.map((h, k) => `<i style="background:${k === choice ? h.color : ''}"></i>`).join('');
-  $('wName').textContent = WEAPONS[H.key][loadout.weapon[choice]].name;
+  $('wName').textContent = ARSENAL[loadout.weapon[choice]].name;
   $('aName').textContent = H.skins[loadout.skin[choice]].name;
 }
 function setDay(d) { dayTarget = d; store.set('aw3_day', d); $('dNight').classList.toggle('sel', !d); $('dDay').classList.toggle('sel', !!d); }
@@ -1889,7 +2157,7 @@ $('saveImp').onclick = () => {
   if (!code) return;
   if (saver.importCode(code)) { toast('Профиль загружен'); saver.touch(); setTimeout(() => location.reload(), 600); } else toast('Код не подошёл');
 };
-function openMenu() { saveInfo(); $('storyLabel').textContent = story.label(); if (locked()) document.exitPointerLock(); $('pause').classList.remove('on'); gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
+function openMenu() { if (arsenalOpen) closeArsenal(); saveInfo(); $('storyLabel').textContent = story.label(); if (locked()) document.exitPointerLock(); $('pause').classList.remove('on'); gameMode = 'menu'; $('menu').classList.add('on'); $('hud').classList.remove('on'); $('touch').classList.remove('on'); }
 function startGame() {
   gameMode = 'play';
   pendingEvents.push('hero:' + choice, 'weapon:' + loadout.weapon[choice]);
@@ -2084,9 +2352,17 @@ function frame(nowMs) {
   scene.fog.color.copy(fogC); shared.uFogColor.value.copy(fogC);
   scene.fog.density = 0.018 - day * 0.008; shared.uFogDensity.value = scene.fog.density;
   sun.color.set(0xbcd2ff).lerp(new THREE.Color(0xfff0d8), day);
-  sun.intensity = 1.9 + day * 1.6;
-  sun.position.copy(hh).addScaledVector(CEL, 30); sun.target.position.copy(hh);
-  hemi.intensity = 0.55 + day * 0.9;
+  sun.intensity = 1.9 + day * 2.8;
+  shadowSweep();
+  updateShadow(hh);
+  {
+    const k = cfg.detail ? 0.18 + day * 0.75 : 0;
+    if (Math.abs(k - heroEnvK) > 0.03) { heroEnvK = k; setHeroEnv(cfg.detail ? heroEnvTex : null, k); }
+  }
+  // daylight: bright sky dome and warm bounce from the ground, so sunlit and shaded areas read clearly apart
+  hemi.intensity = 0.55 + day * 0.75;
+  hemi.color.set(0x3a5a7a).lerp(HEMI_DAY_SKY, day);
+  hemi.groundColor.set(0x050608).lerp(HEMI_DAY_GND, day);
   heroLight.intensity = 7.0 * (1 - day) + 1.0;
   stars.material.opacity = 1 - day;
   moon.material.color.setScalar(1 - day * 0.4);
@@ -2283,6 +2559,8 @@ const SETTINGS = [
   ['buildMs', 'Время на постройку участков', 'range', 1, 12, 1, (v) => v + ' мс', 'Сколько миллисекунд кадра можно тратить на новые участки мира. Меньше — плавнее, но мир появляется медленнее.', 'perf'],
   ['dpr', 'Плотность пикселей (Retina)', 'select', 0, 0, 0, [[1, '1×'], [1.25, '1.25×'], [1.5, '1.5×'], [2, '2×']], 'Выше — мельче и чётче символы на экранах высокой плотности.', 'perf'],
 
+  ['shadows', 'Тени от солнца и луны', 'select', 0, 0, 0, [[0, 'выкл'], [1024, 'мягкие'], [2048, 'чёткие'], [4096, 'очень чёткие']], 'Настоящие тени героев, деревьев, крон, камней и построек на земле и траве. Днём от солнца, ночью от луны.', 'gfx'],
+  ['detail', 'Детализация поверхностей', 'check', 0, 0, 0, null, 'Рельеф и зерно земли, трещины камней, волокна коры, отражения неба на доспехах и клинках.', 'gfx'],
   ['grass', 'Густота травы', 'range', 0.2, 1, 0.05, pct, 'Трава — самая тяжёлая часть сцены.', 'gfx'],
   ['baseR', 'Дальность прорисовки', 'range', 2, 4, 1, (v) => (v * 32) + ' м', '', 'gfx'],
   ['wind', 'Ветер в траве', 'check', 0, 0, 0, null, '', 'gfx'],

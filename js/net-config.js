@@ -8,4 +8,4 @@
 // Realtime App ID. It can also be passed in the address: ?appid=...
 export const PHOTON_APP_ID = '5578a8a8-9ba7-4057-84aa-9659c024cbb9';
 export const PHOTON_REGION = 'eu';      // eu, us, asia, jp, ru, … (closest to the players)
-export const APP_VERSION = 'ascii-wilds-1';
+export const APP_VERSION = 'ascii-wilds-2';

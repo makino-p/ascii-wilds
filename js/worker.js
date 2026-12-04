@@ -34,7 +34,7 @@ async function init(seed, version) {
   game = logic.Game(seed);
   stepFn = game.step;
   workFn = game.work;
-  postMessage({ type: 'ready', x: game.x, y: game.y, z: game.z });
+  postMessage({ type: 'ready', x: game.x, y: game.y, z: game.z, arsenal: logic.arsenal_info() });
 }
 
 function i16(proxy) {
